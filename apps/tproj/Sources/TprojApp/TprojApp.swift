@@ -1849,6 +1849,7 @@ final class AppViewModel: ObservableObject {
     private var weeklyPacePollTask: Task<Void, Never>?
     private var keepWarmPollTask: Task<Void, Never>?
     private var keepWarmAttemptedExpiryByTTY: [String: Date] = [:]
+    private var keepWarmAPIFailure: String?
     private var workspaceWatcher: WorkspaceYamlWatcher?
     private var workspaceRefreshInFlight = false
     private var workspaceRefreshDirty = false
@@ -4221,6 +4222,16 @@ final class AppViewModel: ObservableObject {
         return URL(string: "http://127.0.0.1:\(port)")
     }
 
+    private func reportKeepWarmAPIStatus(failure: String?) {
+        guard failure != keepWarmAPIFailure else { return }
+        keepWarmAPIFailure = failure
+        if let failure {
+            NSLog("[tproj keep-warm] API unavailable; using local observations: \(failure)")
+        } else {
+            NSLog("[tproj keep-warm] API recovered")
+        }
+    }
+
     private func refreshKeepWarm() async {
         guard let baseURL = keepWarmAPIBaseURL() else {
             await refreshLocalCacheObservations()
@@ -4233,7 +4244,7 @@ final class AppViewModel: ObservableObject {
             let (data, urlResponse) = try await URLSession.shared.data(for: request)
             guard (urlResponse as? HTTPURLResponse)?.statusCode == 200 else {
                 await refreshLocalCacheObservations()
-                NSLog("[tproj keep-warm] cache endpoint returned non-200")
+                reportKeepWarmAPIStatus(failure: "HTTP \((urlResponse as? HTTPURLResponse)?.statusCode ?? 0)")
                 return
             }
             let decoder = JSONDecoder()
@@ -4241,9 +4252,12 @@ final class AppViewModel: ObservableObject {
             response = try decoder.decode(KeepWarmCacheResponse.self, from: data)
         } catch {
             await refreshLocalCacheObservations()
-            NSLog("[tproj keep-warm] cache fetch failed: \(error.localizedDescription)")
+            let failure = error as NSError
+            reportKeepWarmAPIStatus(failure: "\(failure.domain) \(failure.code)")
             return
         }
+
+        reportKeepWarmAPIStatus(failure: nil)
 
         // Bind each API tty to exactly one live local Claude pane. Neither an
         // ambiguous tty nor a stale/dead pane is allowed to choose a column.

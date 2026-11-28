@@ -81,6 +81,12 @@ message, so pokes cannot extend the keep-warm window by themselves.
    `tproj-cc-statusline-tap`. It writes one JSON file per session under
    `~/.local/state/tproj/cc-cache/`.
 
+The API is optional. If its saved port is no longer listening, or a request
+fails, the GUI continues using local observations and retries on its normal
+30-second poll. It logs the first failure and any changed failure category once,
+then logs recovery after a valid response; identical failures do not repeat on
+every poll. An unavailable API is not evidence of a messaging failure.
+
 CCStatusBar owns `tty` and `pokeable`. A time CCStatusBar lacks is filled
 from the local observer. CCStatusBar can miss the last prompt of a session
 it started watching late.
