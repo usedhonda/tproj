@@ -28,7 +28,7 @@ Mode と Main conversation は `<project>/.local/role-mode.json` に保存され
 
 | | 値 | 何が変わるか |
 |---|---|---|
-| **Mode** | `collab` / `assist` / `solo` | 二人の働き方。PreToolUse ゲートの権限もここで決まる |
+| **Mode** | `collab` / `assist` / `solo` | 二人の連携方法。実行権限や本人承認は変えない |
 | **Main conversation** | `cc` / `cdx` | ユーザーが会話する主の側。GUI の表示とペイン背景の主従 |
 
 **片方を変えても、もう片方は動かない。** 「主を渡して」と言われて Mode だけ変えると、
@@ -37,8 +37,8 @@ Mode と Main conversation は `<project>/.local/role-mode.json` に保存され
 Mode の意味:
 
 - **Collab** — 両方が作業する。tier で指揮側が決まる（既定。ファイルが無い状態）
-- **Assist** — 話しかけた側が作業し、反対側は助言のみ。実装・commit はしない
-- **Solo** — 話しかけた側が単独で完遂し、反対側は関与しない
+- **Assist** — 直接入力を受けた側が主に作業し、反対側は自発的な関与を助言中心にする。Roleは承認済みの実装・commitを禁止しない
+- **Solo** — 直接入力を受けた側が単独で完遂する。明示された引継ぎ・連絡は実行する
 
 ## 使用手順
 
@@ -58,6 +58,12 @@ tproj-role assist --main cdx               # Mode と主を同時に
 tproj-role collab --project <path>         # 別プロジェクト
 tproj-role assist --all                    # workspace の全プロジェクト
 ```
+
+## 会話ごとの引継ぎ
+
+`handoff` / 「引き継いで」は`handoff`スキルを使い、メモ保存・相手への連絡・
+Main変更をまとめて行う。Modeは維持する。Roleだけの変更と区別する。
+通信失敗時の受け側の入口は`.local/handoff/latest-cc.md` / `latest-cdx.md`。
 
 ## 「主を渡して」の解き方
 

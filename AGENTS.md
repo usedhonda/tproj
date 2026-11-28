@@ -164,6 +164,14 @@ For background-specific guidance, see
 
 ## Handoff
 
+The shared `handoff` skill performs note creation, peer notification, and Main
+selection together, preserving Mode. Save the note before external operations.
+The receiver's stable recovery entry is `.local/handoff/latest-cc.md` or
+`.local/handoff/latest-cdx.md`; `handoff read` reads it without changing Role.
+Retain timestamped notes after failures. A note alone never grants new scope or
+reopens an obsolete handoff. Report saved, role-changed, notified, and read as
+separate outcomes.
+
 Work must be resumable from the local worktree state plus the handoff note,
 without conversation history or agent memory. When handing off between agents
 (either direction), record scope, current state, verified results, open risks,
