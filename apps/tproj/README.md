@@ -140,3 +140,15 @@ retains the stored launch, while automatic network recovery never starts an agen
 Remote controls and the terminal dock use the current bundled client. Build and
 launch validate source/bundle/staged critical scripts; stale staged scripts are
 re-extracted even if a saved seed marker incorrectly claims they are current.
+
+## Workspace list recency
+
+Active columns retain their tmux order. With `Order: Recent`, inactive projects
+appear below them in descending recent-use order. Successful GUI launches and
+column-close actions update the saved recency timestamp, including remote
+worktree paths; these updates preserve the automatic-start selection. The
+remote host label uses a brighter bold style without taking a separate row.
+
+A focused regression check for this behavior is `python3 tests/test-workspace-recency.py`
+from the repository root. It exercises the GUI methods without opening or closing
+real agent sessions.

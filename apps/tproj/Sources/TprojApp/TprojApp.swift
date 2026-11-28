@@ -1966,6 +1966,19 @@ final class AppViewModel: ObservableObject {
         }
     }
 
+    private func recordProjectRecency(path: String, host: String?) {
+        guard let index = workspaceProjects.firstIndex(where: { project in
+            let projectHost = project.type == "remote" ? project.host : nil
+            return projectHost == host && (project.path == path ||
+                (project.type == "remote" && project.remotePath == path))
+        }) else { return }
+        let latest = workspaceProjects.map(\.lastActiveAt).max() ?? 0
+        workspaceProjects[index].lastActiveAt = max(Int(Date().timeIntervalSince1970), latest + 1)
+        if let error = persistWorkspaceProjects(workspaceProjects, createIfMissing: false, preserveEnabled: true) {
+            statusText = "Recent order could not be saved: \(error)"
+        }
+    }
+
     var inactiveProjects: [WorkspaceProject] {
         inactiveProjects(order: .recent)
     }
@@ -2766,6 +2779,9 @@ final class AppViewModel: ObservableObject {
                 ?? fallbackLaunchCommand(commandName: "tproj", arguments: ["--no-gui", "--add", alias]) {
             let result = await runCommandAsync(launch.launchPath, launch.arguments)
             if result.exitCode == 0 {
+                if let project = workspaceProjects.first(where: { $0.routingAlias == alias }) {
+                    recordProjectRecency(path: project.path, host: project.type == "remote" ? project.host : nil)
+                }
                 statusText = "Added column: \(alias)"
                 await loadLiveColumnsAsync()
                 if let projectPath = self.workspaceProjects.first(where: { $0.routingAlias == alias })?.path {
@@ -3025,6 +3041,7 @@ final class AppViewModel: ObservableObject {
             return
         }
 
+        recordProjectRecency(path: column.projectPath, host: hostForColumn(column))
         pendingDropColumns.insert(columnNumber)
         liveColumns.removeAll { $0.column == columnNumber }
         statusText = "Dropping #\(columnNumber) in background..."
@@ -6114,8 +6131,8 @@ struct ContentView: View {
                 .truncationMode(.tail)
             if let host {
                 Text(host)
-                    .font(GhosttyTheme.current.font(size: 10, weight: .medium))
-                    .foregroundStyle(GhosttyTheme.current.accentYellow.opacity(dimmed ? 0.6 : 0.95))
+                    .font(GhosttyTheme.current.font(size: 11, weight: .bold))
+                    .foregroundStyle(GhosttyTheme.current.accentYellow.opacity(dimmed ? 0.9 : 1))
                     .lineLimit(1)
                     .fixedSize()
             }
