@@ -22,6 +22,12 @@ RUNTIME_SEED_NAME="tproj-runtime-seed.tar.gz"
 mkdir -p "$DIST_DIR"
 
 pushd "$ROOT_DIR" >/dev/null
+# Keep the forkpty release; later upstream versions changed process launching.
+# Reapply its narrow upstream clipboard fix after dependency resolution.
+if [[ ! -f .build/checkouts/SwiftTerm/Sources/SwiftTerm/SelectionService.swift ]]; then
+  swift package resolve
+fi
+python3 "$ROOT_DIR/patch-swiftterm-selection.py"
 if [[ "$MODE" == "--debug" ]]; then
   swift build
   BIN_SRC="$(swift build --show-bin-path)/tproj"

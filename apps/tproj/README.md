@@ -117,6 +117,10 @@ transport and display the host in the tab title. Tabs are identified by host
 and project path, so identical paths on different hosts remain separate.
 Terminal buttons do not add or remove tmux workspace panes.
 
+Select terminal text and press Command-C to copy; Command-V pastes and
+Command-A selects all. Right-click provides the same clipboard actions.
+Clipboard shortcuts apply only to the focused embedded terminal.
+
 Hide keeps terminal tabs alive. Closing a tab ends that shell only, not the
 project AI sessions. A remote shell exit closes its tab instead of exposing a
 local prompt under a remote title. Finder is available only for local tabs.
@@ -152,3 +156,11 @@ remote host label uses a brighter bold style without taking a separate row.
 A focused regression check for this behavior is `python3 tests/test-workspace-recency.py`
 from the repository root. It exercises the GUI methods without opening or closing
 real agent sessions.
+
+The pinned SwiftTerm forkpty release has an upstream selection-extraction
+regression: every selected range collapses to an empty range. `build-app.sh`
+applies the narrow [upstream fix](https://github.com/migueldeicaza/SwiftTerm/commit/87b8f6d4df2d0f3bd5ea1c825ed44b1759a44f57)
+with `patch-swiftterm-selection.py` before compiling, without adopting the later
+process-launch backend. The patch is idempotent and refuses an unknown source
+shape. Run `python3 tests/test-terminal-clipboard.py` from the repository root to
+check forward/backward copying and safe patch application.
