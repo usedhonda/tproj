@@ -38,6 +38,13 @@ class TerminalFreshness(unittest.TestCase):
                 env=env, capture_output=True, text=True,
             )
 
+    def test_angle_brackets_in_dim_suggestion_are_not_prompt_markers(self):
+        for dim, expected in (("\x1b[2m", 0), ("", 1)):
+            with self.subTest(dim=bool(dim)):
+                capture = '❯ ' + dim + 'Try "edit <filepath> to…"\x1b[0m\n'
+                result = self.run_guard("", "", capture)
+                self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
+
     def test_fresh_typing_still_denies(self):
         result = self.run_guard("typing", int(time.time()), "❯ \n")
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)

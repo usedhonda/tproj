@@ -85,7 +85,7 @@ raw_prompt_has_dim() {
   [[ -z "$prompt_raw" ]] && return 1
 
   local after_prompt after_plain
-  after_prompt=$(printf '%s' "$prompt_raw" | sed -E 's/^.*[›❯>][[:space:]]*//')
+  after_prompt=$(printf '%s' "$prompt_raw" | sed -E 's/^[^›❯>]*[›❯>][[:space:]]*//')
   after_plain=$(printf '%s' "$after_prompt" | strip_ansi | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//')
   [[ -z "$after_plain" ]] && return 1
 

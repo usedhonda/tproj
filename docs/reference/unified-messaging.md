@@ -262,7 +262,9 @@ to the live cursor/pane position and keeps trailing status/footer rows in the
 snapshot for alignment, rather than assuming the prompt is the last captured
 line. Footer trimming requires a native prompt at the actual cursor row and
 an immediately following divider; historical prompts do not gain trust from
-footer trimming. Real text in that composer remains protected.
+footer trimming. Dim suggestion detection removes only the leading prompt marker;
+angle brackets in the suggestion body are ordinary text. The same text without
+dim styling remains a protected draft. Real text in that composer remains protected.
 
 `--status cc` and `--status cdx` use the same authenticated project as send,
 not a local GUI label. Once enrolled, the persistent `msg-client.enrolled`
