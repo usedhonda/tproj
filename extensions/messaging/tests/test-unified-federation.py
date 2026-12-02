@@ -357,6 +357,8 @@ class FederationTests(unittest.TestCase):
         result = self.hubs['b'].submit(dict(host_id='b', host_token='b-token', message=dict(message_id='recipient-reply', sender_endpoint=new, in_reply_to='recipient-original', body='received')))
         self.assertEqual(result['state'], 'queued')
         self.assertEqual(self.hubs['a']._row("SELECT sender_endpoint FROM messages WHERE message_id='recipient-reply'")[0], new)
+        original = self.hubs['a']._row("SELECT * FROM messages WHERE message_id='recipient-original'")
+        self.assertEqual(self.hubs['a'].response_evidence(original)['recipient_reply_message_ids'], ['recipient-reply'])
 
     def test_local_without_any_remote_and_same_path_isolated(self):
         self.down={'b','c'}

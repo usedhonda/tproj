@@ -654,6 +654,7 @@ class FederatedHub(Hub):
             raise HubError('invalid_message', 'invalid body')
         if record['expires_at'] <= self._now() or record['expires_at'] - record['created_at'] > 86400:
             raise HubError('invalid_message', 'expired or invalid TTL')
+        proved_reply_party = False
         if record['in_reply_to']:
             original = self._row('SELECT * FROM messages WHERE message_id=?', (record['in_reply_to'],))
             recipient_matches = bool(original and self._same_native_party(recipient['endpoint'], original['sender_endpoint']))
@@ -684,11 +685,15 @@ class FederatedHub(Hub):
                     and historical['endpoint']['host_id'] == owner
                     and all(historical['endpoint'][k] == sender['endpoint'][k]
                             for k in ('participant_id', 'host_id', 'platform')))
+                proved_reply_party = sender_matches
             if not original or not sender_matches or not recipient_matches or original['thread_id'] != record['thread_id']:
                 raise HubError('identity_rejected', 'reply does not match original endpoints')
         check_policy(self.db, record['sender_endpoint'], record['target_address'], body, self._now(), record['in_reply_to'])
         cols = ('message_id','thread_id','in_reply_to','sender_endpoint','target_address','recipient_endpoint','body','kind','created_at','expires_at','payload_hash')
         self.db.execute('INSERT INTO messages('+','.join(cols)+') VALUES('+','.join('?' for _ in cols)+')', tuple(record[k] for k in cols))
+        if proved_reply_party:
+            self.db.execute('INSERT INTO metadata VALUES(?,?)',
+                            ('federated_reply_party:' + record['message_id'], record['in_reply_to']))
         if record.get('in_reply_to') and payload.get('recovery_reply'):
             proof = payload['recovery_reply']
             self.db.execute('INSERT INTO message_recovery_replies VALUES(?,?,?,?,?)',

@@ -1730,6 +1730,9 @@ Exact inbox, explicit recipient ACK and read-only safe-point notices use
 the same party rule as an exact query. Explicit ACK is a human or agent
 assertion after reading; it needs no adapter presentation reservation. The
 native adapter receipt still verifies its own reservation and incarnation.
+Federated reply acceptance retains the already validated owner proof for
+this exact reply. Sender diagnostics can report that response after a remote
+recipient restarts without copying its private native identity.
 Use `doctor --as PROJECT.cdx` to distinguish an absent binding from a
 directory entry owned by another enrolled host after a project move.
 

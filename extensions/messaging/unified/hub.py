@@ -1249,9 +1249,12 @@ class Hub:
                   AND n.native_kind=r.native_kind AND n.native_id=r.native_id))"""
         args = (message['message_id'], message['thread_id'], current,
                 message['recipient_endpoint'], message['recipient_endpoint'],
+                message['message_id'],
                 message['sender_endpoint'], message['sender_endpoint'])
         where = ('in_reply_to=? AND thread_id=? AND (sender_endpoint=? OR '
-                 + party('sender_endpoint') + ') AND ' + party('recipient_endpoint'))
+                 + party('sender_endpoint') + ' OR EXISTS (SELECT 1 FROM metadata WHERE '
+                 "key='federated_reply_party:'||messages.message_id AND value=?)) AND "
+                 + party('recipient_endpoint'))
         count = self._row('SELECT COUNT(*) AS n FROM messages WHERE ' + where, args)['n']
         ids = [row['message_id'] for row in self.db.execute(
             'SELECT message_id FROM messages WHERE ' + where + ' ORDER BY created_at,message_id LIMIT 20', args)]
