@@ -1685,23 +1685,29 @@ begin-present checks before presentation.
 
 ### Concurrent terminal and managed-server surfaces
 
-For live Cdx endpoints on the same owner host and participant, a terminal and
+For Cdx endpoints on the same owner host and participant, a terminal and
 a managed app-server are the same message party only when both carry identical
 owner-attested native kind and ID. This permits exact-message reads and replies
-without retiring a live process or rewriting the saved recipient. Different
+without retiring a live process or rewriting the saved recipient. An active
+caller can also read and reply to the retired other surface's original. The
+inbox uses the same party rule as exact-message reads. Different
 native IDs, hosts, participants, and two independent terminal surfaces do not
 gain this equivalence. Explicit recipient preferences retain priority. Without
 a preference, one fresh terminal plus only attested same-native server surfaces
 uses that terminal for new presentation; ambiguous conversations remain rejected.
 If that verified terminal is stale, reject the new send rather than pinning it
 to a nonterminal server that cannot present it.
-A server registry record must not hide the live terminal from discovery.
+A server registry record must not hide the live terminal from discovery or
+block its independent attestation. Only an absent previous endpoint of the
+same surface type can defer attestation for the existing handoff procedure.
 
 The owner Host remembers the tmux server PID, process start time and socket path
 from successful pane discovery. If that socket disappears while the same
 UID-owned tmux process remains alive, it may request tmux's documented SIGUSR1
 socket recreation, at most once per ten seconds. It never starts another server,
-changes sessions or signals an unknown/reused PID. Missing or unsafe parent
+changes sessions or signals an unknown/reused PID. The owner Host saves the
+observation next to its private journal, revalidates it after restart, and waits
+up to half a second after the signal for socket creation. Missing or unsafe parent
 directories and existing socket paths are not modified. A Host with no prior
 observation cannot infer a server to signal. Discovery failure and restoration
 are logged as state transitions, not silently treated as proof agents stopped.

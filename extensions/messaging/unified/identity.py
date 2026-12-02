@@ -18,8 +18,10 @@ import shlex
 import signal
 import sqlite3
 import socket
+import stat
 import subprocess
 import sys
+import tempfile
 import time
 import uuid
 from typing import Any, Callable, Iterable, Mapping
@@ -422,18 +424,52 @@ _TMUX_RECOVERY_AT = 0.0
 _TMUX_UNAVAILABLE = False
 
 
-def _recover_tmux_socket():
+def _load_tmux_observation(path):
+    try:
+        with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)) as saved:
+            info = os.fstat(saved.fileno())
+            if info.st_uid != os.getuid() or info.st_mode & 0o077 or not stat.S_ISREG(info.st_mode):
+                return None
+            pid, started, socket_path = json.loads(saved.read(4096))
+            if (type(pid) is int and pid > 1 and isinstance(started, int)
+                    and isinstance(socket_path, str) and os.path.isabs(socket_path)):
+                return pid, started, socket_path
+    except (OSError, ValueError, TypeError):
+        return None
+
+
+def _save_tmux_observation(path, observation):
+    temp = None
+    try:
+        with tempfile.NamedTemporaryFile(mode='w', dir=path.parent, delete=False) as saved:
+            temp = saved.name
+            json.dump(observation, saved)
+        os.replace(temp, path)
+    except OSError:
+        logging.getLogger(__name__).warning('could not save tmux server observation')
+    finally:
+        if temp:
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(temp)
+
+
+def _recover_tmux_socket(observation_path=None):
     """Recreate only a previously observed server's missing control socket."""
     global _TMUX_RECOVERY_AT
-    if not _TMUX_SERVER or time.monotonic() - _TMUX_RECOVERY_AT < 10:
+    if _TMUX_RECOVERY_AT and time.monotonic() - _TMUX_RECOVERY_AT < 10:
         return False
-    pid, started, socket_path = _TMUX_SERVER
+    observed = _TMUX_SERVER
+    if observed is None and observation_path is not None:
+        observed = _load_tmux_observation(observation_path)
+    if observed is None:
+        return False
+    pid, started, socket_path = observed
     path = Path(socket_path)
     if os.path.lexists(path):
         return False
     try:
         parent = path.parent.lstat()
-        if path.parent.is_symlink() or parent.st_uid != os.getuid() or parent.st_mode & 0o077:
+        if not stat.S_ISDIR(parent.st_mode) or parent.st_uid != os.getuid() or parent.st_mode & 0o077:
             return False
         live = _process_info(pid)
         command = shlex.split(live['command'])
@@ -442,18 +478,21 @@ def _recover_tmux_socket():
             return False
         _TMUX_RECOVERY_AT = time.monotonic()
         os.kill(pid, signal.SIGUSR1)
-        return True
+        deadline = time.monotonic() + .5
+        while not path.exists() and time.monotonic() < deadline:
+            time.sleep(.025)
+        return path.exists()
     except (OSError, IdentityError, ValueError, KeyError):
         return False
 
 
-def _tmux_rows() -> list[dict[str, str]]:
+def _tmux_rows(observation_path=None) -> list[dict[str, str]]:
     """Read tproj pane tags without treating tags as process identity."""
     global _TMUX_SERVER, _TMUX_UNAVAILABLE
     fmt = "#{session_name}\t#{pane_id}\t#{pane_pid}\t#{pane_current_path}\t#{@project}\t#{@alias}\t#{@role}\t#{pid}\t#{socket_path}"
     argv = ["tmux", "list-panes", "-a", "-F", fmt]
     result = subprocess.run(argv, capture_output=True, text=True, check=False, timeout=5)
-    if result.returncode and _recover_tmux_socket():
+    if result.returncode and _recover_tmux_socket(observation_path):
         result = subprocess.run(argv, capture_output=True, text=True, check=False, timeout=5)
     if result.returncode:
         if not _TMUX_UNAVAILABLE:
@@ -470,6 +509,7 @@ def _tmux_rows() -> list[dict[str, str]]:
             continue
         session, pane, pane_pid, current_path, project, alias, role, server_pid, socket_path = fields
         if server_pid.isdigit() and socket_path.startswith('/'):
+            previous = _TMUX_SERVER
             if not _TMUX_SERVER or _TMUX_SERVER[0] != int(server_pid) or _TMUX_SERVER[2] != socket_path:
                 try:
                     process = _process_info(int(server_pid))
@@ -477,6 +517,9 @@ def _tmux_rows() -> list[dict[str, str]]:
                         _TMUX_SERVER = (int(server_pid), process['pid_start'], socket_path)
                 except (IdentityError, OSError, KeyError, ValueError):
                     pass
+            if (observation_path is not None and _TMUX_SERVER
+                    and (_TMUX_SERVER != previous or not observation_path.exists())):
+                _save_tmux_observation(observation_path, _TMUX_SERVER)
         if pane_pid.isdigit():
             rows.append({"session": session, "pane": pane, "pane_pid": pane_pid,
                          "current_path": current_path, "project": project,
@@ -590,7 +633,8 @@ def observe_tui_native(endpoint, *, sessions_root=None, inspect_process=_process
 
 def discover_tmux_endpoints(host_id: str, projects: Iterable[Mapping[str, Any]],
                             existing: Iterable[Mapping[str, Any]] = (), *,
-                            panes: Callable[[], Iterable[Mapping[str, Any]]] = _tmux_rows,
+                            panes: Callable[[], Iterable[Mapping[str, Any]]] | None = None,
+                            tmux_observation=None,
                             descendants: Callable[[int], Iterable[int]] = _process_descendants,
                             inspect_process: Callable[[int], Mapping[str, Any]] = _process_info) -> list[dict[str, Any]]:
     """Discover unmatched local agents from authenticated tproj tmux panes.
@@ -611,7 +655,7 @@ def discover_tmux_endpoints(host_id: str, projects: Iterable[Mapping[str, Any]],
     occupied = {str(item.get("participant_id")) for item in existing
                 if item.get("participant_id") and (item.get('platform') != 'cdx' or item.get('pane'))}
     found = []
-    for pane in panes():
+    for pane in panes() if panes is not None else _tmux_rows(tmux_observation):
         role = str(pane.get("role", "")).lower()
         platform = "cc" if role.startswith("claude-") else "cdx" if role.startswith("codex-") else None
         if not platform:

@@ -309,24 +309,25 @@ class Hub:
             return None
         return rows[0]
 
+    def _matching_native(self, first, second):
+        if any(first[key] != second[key] for key in ('host_id', 'participant_id', 'platform')):
+            return False
+        markers = self.db.execute(
+            "SELECT native_kind,native_id FROM endpoint_native WHERE endpoint_id IN (?,?)",
+            (first['endpoint_id'], second['endpoint_id'])).fetchall()
+        return len(markers) == 2 and tuple(markers[0]) == tuple(markers[1])
+
     def _same_native_party(self, current, historical_id):
         if current["endpoint_id"] == historical_id:
             return True
         old = self._row("SELECT * FROM endpoints WHERE endpoint_id=?", (historical_id,))
-        if not old:
+        if not old or current['retired']:
             return False
         # A TUI and its managed app-server can expose the same native chat
         # concurrently. Party identity does not select a delivery surface.
-        if (not old['retired'] and not current['retired']
-                and old['platform'] == current['platform'] == 'cdx'
-                and old['host_id'] == current['host_id']
-                and old['participant_id'] == current['participant_id']
-                and bool(old['pane']) != bool(current['pane'])):
-            markers = self.db.execute(
-                'SELECT native_kind,native_id FROM endpoint_native WHERE endpoint_id IN (?,?)',
-                (old['endpoint_id'], current['endpoint_id'])).fetchall()
-            if len(markers) == 2 and tuple(markers[0]) == tuple(markers[1]):
-                return True
+        if (old['platform'] == 'cdx' and bool(old['pane']) != bool(current['pane'])
+                and self._matching_native(old, current)):
+            return True
         successor = self._native_successor(old)
         return bool(successor and successor['endpoint_id'] == current['endpoint_id'])
 
@@ -612,8 +613,8 @@ class Hub:
         limit = min(max(int(req.get("limit", 100)), 1), 100)
         parties = [ep['endpoint_id']]
         parties.extend(row['endpoint_id'] for row in self.db.execute(
-            'SELECT endpoint_id FROM endpoints WHERE retired=1 AND participant_id=? AND host_id=? AND platform=?',
-            (ep['participant_id'], ep['host_id'], ep['platform']))
+            'SELECT endpoint_id FROM endpoints WHERE endpoint_id<>? AND participant_id=? AND host_id=? AND platform=?',
+            (ep['endpoint_id'], ep['participant_id'], ep['host_id'], ep['platform']))
             if self._same_native_party(ep, row['endpoint_id']))
         placeholders = ','.join('?' for _ in parties)
         pending_only = req.get('pending_only', False)

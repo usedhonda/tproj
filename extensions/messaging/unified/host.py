@@ -259,7 +259,9 @@ class Host:
                                         self.config['host_id'], directory['projects'])
         # Public standalone installs may have no model-role registry. Keep
         # registered identities authoritative and fill only unmatched panes.
-        discovered.extend(discover_tmux_endpoints(self.config['host_id'], directory['projects'], discovered))
+        observation = Path(str(self.config['journal']) + '.tmux-server')
+        discovered.extend(discover_tmux_endpoints(self.config['host_id'], directory['projects'],
+                                                   discovered, tmux_observation=observation))
         active_previous = [ep for ep in previous if not ep['retired']]
         reconciled = []
         ambiguous_participants = set()
@@ -282,6 +284,7 @@ class Host:
             else:
                 reconciled.append(ep)
         discovered = reconciled
+        discovered_ids = {ep['endpoint_id'] for ep in discovered}
         registered_endpoints = []
         for ep in discovered:
             profile = dict(ep.get('directory_profile') or {})
@@ -307,7 +310,8 @@ class Host:
             # A distinct previous owner chooses the inherited immutable kind
             # only after continuity is proven. Pre-pinning a fresh thread label
             # here can conflict with that owner's equal session label.
-            if not any(old['endpoint_id'] != ep['endpoint_id']
+            if not any(old['endpoint_id'] not in discovered_ids
+                       and bool(old['pane']) == bool(ep.get('pane'))
                        and all(old.get(k) == ep.get(k) for k in ('host_id', 'participant_id', 'platform'))
                        for old in active_previous):
                 try:

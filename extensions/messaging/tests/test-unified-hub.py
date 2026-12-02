@@ -226,6 +226,12 @@ class HubTest(unittest.TestCase):
         with self.assertRaises(HubError):
             self.h.dispatch(dict(op='query', host_id='b', host_token='tb', endpoint_id='server', message_id='m1'))
 
+        self.h.db.execute("UPDATE endpoint_native SET native_id=(SELECT native_id FROM endpoint_native WHERE endpoint_id='eb') WHERE endpoint_id='server'")
+        self.h.dispatch(dict(op='endpoint_retire', host_id='b', host_token='tb', endpoint_id='eb'))
+        actor = dict(host_id='b', host_token='tb', endpoint_id='server')
+        self.assertTrue(self.h.dispatch(dict(actor, op='query', message_id='m1'))['reader_is_recipient'])
+        self.assertIn('m1', [msg['message_id'] for msg in self.h.dispatch(dict(actor, op='inbox'))['messages']])
+
     def test_same_native_rotation_preserves_exact_query_and_reply(self):
         self.h.db.execute("UPDATE endpoints SET platform='cdx' WHERE endpoint_id='eb'")
         self.attest('b', 'eb')

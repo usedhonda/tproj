@@ -25,21 +25,18 @@ class TmuxSocketRecoveryTest(unittest.TestCase):
             with patch.dict(os.environ, env, clear=True), patch.object(identity, '_TMUX_SERVER', None), patch.object(identity, '_TMUX_RECOVERY_AT', 0):
                 subprocess.run(['tmux', '-f', '/dev/null', 'new-session', '-d', '-s', 'recovery-test', 'sleep 60'], check=True)
                 try:
-                    rows = identity._tmux_rows()
+                    observation = Path(raw) / 'server-observation'
+                    rows = identity._tmux_rows(observation)
                     before = (identity._TMUX_SERVER, rows[0]['pane_pid'])
                     socket_path = Path(before[0][2])
                     socket_path.unlink()
                     live = identity._process_info(before[0][0])
-                    with patch.object(identity, '_process_info', return_value=dict(live, pid_start='reused')), patch.object(identity.os, 'kill') as kill:
-                        self.assertFalse(identity._recover_tmux_socket())
-                        kill.assert_not_called()
-                    self.assertTrue(identity._recover_tmux_socket())
-                    deadline = time.monotonic() + 2
-                    while not socket_path.exists() and time.monotonic() < deadline:
-                        time.sleep(.01)
-                    self.assertTrue(socket_path.exists())
-                    after = identity._tmux_rows()
-                    self.assertEqual((identity._TMUX_SERVER, after[0]['pane_pid']), before)
+                    with patch.object(identity, '_TMUX_SERVER', None):
+                        with patch.object(identity, '_process_info', return_value=dict(live, pid_start='reused')), patch.object(identity.os, 'kill') as kill:
+                            self.assertFalse(identity._recover_tmux_socket(observation))
+                            kill.assert_not_called()
+                        after = identity._tmux_rows(observation)
+                        self.assertEqual((identity._TMUX_SERVER, after[0]['pane_pid']), before)
                 finally:
                     subprocess.run(['tmux', 'kill-server'], capture_output=True)
 
