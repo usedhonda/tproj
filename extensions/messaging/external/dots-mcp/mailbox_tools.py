@@ -159,9 +159,13 @@ class MailboxTools:
             return self._diagnose(args)
         ctx = self._authorize(name, args)
         if name in ('tproj_reconcile', 'tproj_cancel_submission'):
-            self._keys(args, {'submission_id'})
+            self._keys(args, {'submission_id'}, {'resume'} if name == 'tproj_reconcile' else set())
             sid=self._id(args['submission_id'], 'submission ID')
-            return self._host('service_reconcile' if name=='tproj_reconcile' else 'service_cancel_submission', submission_id=sid)
+            resume = args.get('resume', False)
+            if type(resume) is not bool:
+                raise MailboxToolError('invalid_request', 'resume must be boolean')
+            return self._host('service_reconcile' if name == 'tproj_reconcile' else 'service_cancel_submission',
+                              submission_id=sid, **({'resume': True} if resume else {}))
         if name == 'tproj_receive_work':
             self._keys(args, {'message_id','action','claim_id'}, {'body'})
             if args['action'] not in ('claim','prepare_reply'):

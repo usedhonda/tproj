@@ -42,7 +42,13 @@ rows never prove the prior attempt did not commit.
 ## Public controls
 
 `tproj_reconcile(submission_id)` records only positive immutable Hub proof for
-the authenticated sender. It never submits, resumes or releases held work.
+the authenticated sender. An explicit `resume: true` may schedule one repeat
+for a held first attempt with a transient or worker-interrupted outcome. The
+original binding, authorized target, immutable envelope and deadline still
+apply. The worker confirms local Hub state again before submission. A late
+first commit and the repeat compete for the same unique message ID, including
+the federated outbox in the same transaction. A missing row alone remains an
+unconfirmed outcome. Scheduling is distinct from Hub acceptance.
 `tproj_cancel_submission(submission_id)` can fence only pending work with zero
 attempts using the same durable CAS. It does not cancel committed, in-flight,
 held or historical work. Both require the existing writable service binding;
@@ -53,6 +59,11 @@ A transport timeout is not cancellation. Diagnostics keep acceptance unknown,
 retain the original ID and classify socket timeouts consistently on Python 3.9
 and later. Neither a successful status call nor a healthy process proves that
 an earlier message was presented or answered.
+
+Native CLI callers use `tproj-msg reconcile SUBMISSION_ID` to check the
+local journal and matching Hub record. A caller in an authenticated successor
+can inspect that outcome. The ordinary `--retry` keeps the saved ID and
+payload and still requires the original sender binding for dispatch.
 
 ## Packaging and operational recovery
 

@@ -172,9 +172,9 @@ class Host:
         This is same-user header/process correlation, not provider authenticity
         or a new delivery/approval grant. Existing immutable labels win.
         """
-        if (self.config.get('native_queue_enabled') is not True
-                or self.config.get('native_consumer_enabled') is not True
-                or ep.get('platform') != 'cdx'):
+        if (ep.get('platform') != 'cdx'
+                or (self.config.get('native_queue_enabled') is True)
+                != (self.config.get('native_consumer_enabled') is True)):
             return
         ids = {ep[k] for k in ('thread_id', 'session_id') if ep.get(k)}
         if not ids:
@@ -189,7 +189,8 @@ class Host:
         markers = [row for row in rows if row.get('endpoint_id') == ep['endpoint_id']]
         if len(markers) > 1 or (markers and markers[0].get('native_id') != nid):
             raise HubError('identity_rejected', 'discovered native differs from immutable attestation')
-        kind = markers[0]['native_kind'] if markers else ('thread_id' if ep.get('thread_id') else 'session_id')
+        kind = (markers[0]['native_kind'] if markers else
+                'session_id' if ep.get('session_id') and not ep.get('thread_id') else 'thread_id')
         native = dict(endpoint_id=ep['endpoint_id'], native_kind=kind, native_id=nid)
         from native_consumer import _native_path
         _native_path(ep, native)
@@ -201,7 +202,7 @@ class Host:
                 or not any(token in str(process.get('command', '')).lower() for token in ('codex', 'openai'))):
             raise HubError('identity_rejected', 'discovered process incarnation changed')
         if not markers:
-            self.hub('native_attest', **native)
+            self.hub('native_attest', **native, observed_header=True)
 
     def _handoff_dead_native(self, old, discovered, proof):
         """Owner-service-only continuity; True means do not legacy-retire old.
@@ -219,7 +220,10 @@ class Host:
             return False  # No established native lineage: existing legacy retirement.
         prior = markers[0]
         candidates = [ep for ep in discovered if ep['endpoint_id'] != old['endpoint_id']
+                      and bool(ep.get('pane')) == bool(old.get('pane'))
                       and all(ep.get(k) == old.get(k) for k in ('host_id', 'participant_id', 'platform'))]
+        if not candidates:
+            return False  # Retirement keeps attested mailbox originals available.
         if len(candidates) != 1:
             return True
         new = candidates[0]
@@ -358,7 +362,7 @@ class Host:
                     # A failed/unknown continuity operation never authorizes
                     # destructive retirement or legacy delivery fallback.
                     continue
-                self.hub('endpoint_retire', endpoint_id=ep['endpoint_id'])
+                self.hub('endpoint_retire', endpoint_id=ep['endpoint_id'], preserve_mailbox=True)
             elif (ep['participant_id'] in live_participants and current
                     and current.get('uid') == os.getuid()
                     and any(token in str(current.get('command', '')).lower() for token in
@@ -438,6 +442,18 @@ class Host:
                         raise
             return ep
         except IdentityError as exc:
+            selector = req.get('as')
+            if (req.get('op') == 'doctor' and str(exc) == 'agent ancestor absent'
+                    and isinstance(selector, str) and re.fullmatch(r'[A-Za-z0-9_-]+\.(cc|cdx)', selector)):
+                try:
+                    snapshot = self.hub('directory_all')
+                except HubError:
+                    snapshot = {}
+                alias = selector.rsplit('.', 1)[0]
+                owners = {p['host_id'] for p in snapshot.get('projects', []) if p.get('alias') == alias}
+                if len(owners) == 1 and self.config['host_id'] not in owners:
+                    raise HubError('project_owner_mismatch',
+                                   'project MSG owner is another host; verify the directory cutover') from exc
             raise HubError('identity_rejected', str(exc)) from exc
 
     def recipient_operation(self, ep, req):
@@ -881,7 +897,8 @@ class Host:
                     'task_master': self.hub('task_capabilities')}
         if op == 'messaging_capabilities':
             own = ['send_targets_v1', 'service_policy_v1', 'read_only_diagnose', 'diagnostic_identity', 'query_only_service',
-                   'resource_exhausted', 'recipient_recovery_v1', 'native_cc_v1', 'service_alias_scope_v1', 'service_generation_v1']
+                   'resource_exhausted', 'recipient_recovery_v1', 'native_cc_v1', 'service_alias_scope_v1',
+                   'service_generation_v1', 'conversation_mailbox_v1', 'submission_resume_v1']
             hub_caps = self.hub('messaging_capabilities')
             from native_consumer import BACKEND_VERSION
             return {'host_capabilities': own, 'messaging_owner': hub_caps,
@@ -1023,6 +1040,15 @@ class Host:
             return self._repo(ep, repo_base[5:], req)
         if op == 'pending':
             return self._pending(ep)
+        if op == 'reconcile':
+            from submission_queue import legacy_diagnostic
+            mid = req.get('message_id')
+            if not isinstance(mid, str) or not 1 <= len(mid) <= 128:
+                raise HubError('invalid_message', 'submission ID required')
+            outcome = legacy_diagnostic(self, ep, mid, native_continuity=True)
+            if outcome is None:
+                raise HubError('not_found', 'owned submission journal not found')
+            return outcome
         if op == 'whoami':
             return {key: ep.get(key) for key in ('endpoint_id', 'participant_id', 'project_id', 'host_id',
                                                   'address', 'session', 'runtime_id', 'platform', 'thread_id', 'session_id')}
@@ -1099,14 +1125,16 @@ class Host:
             return self.hub('receive_finish', endpoint_id=ep['endpoint_id'], message_id=req['message_id'], claim_id=req.get('claim_id'))
         if op in ('ack', 'service_ack'):
             message = self.hub('query', endpoint_id=ep['endpoint_id'], message_id=req['message_id'])
-            if message['recipient_endpoint'] != ep['endpoint_id']:
+            if not message.get('reader_is_recipient', message['recipient_endpoint'] == ep['endpoint_id']):
                 raise HubError('identity_rejected', 'only recipient may acknowledge')
+            result = self.hub('receipt', endpoint_id=ep['endpoint_id'], message_id=message['message_id'],
+                              state='presented', explicit_ack=True,
+                              evidence='bound recipient explicit acknowledgement after inbox consumption')
             self.db.execute('INSERT OR IGNORE INTO deliveries VALUES(?,?,?,?,?,?)',
                             (message['message_id'], ep['endpoint_id'], json.dumps(message), 'presented', None, time.time()))
             self.db.execute("UPDATE deliveries SET state='presented' WHERE message_id=?", (message['message_id'],))
             self.db.commit()
-            return self.hub('receipt', endpoint_id=ep['endpoint_id'], message_id=message['message_id'],
-                            state='presented', evidence='bound recipient explicit acknowledgement after inbox consumption')
+            return result
         if op == 'native_cc_poll':
             from native_cc import poll
             return poll(self, ep)
@@ -1181,8 +1209,12 @@ class Host:
         ep = self._current_delivery_endpoint(ep['endpoint_id'])
         if ep is None:
             return
+        native_follow = (self.config.get('native_queue_enabled') is True
+                         and self.config.get('native_consumer_enabled') is True)
         page = self.hub('claim', endpoint_id=ep['endpoint_id'],
                         limit=32 if ep.get('platform') == 'cdx' and self.config.get('native_queue_enabled') is True else 1,
+                        native_follow=native_follow,
+                        terminal_follow=self.config.get('native_queue_enabled') is not True,
                         after_sequence=self.claim_sequences.get(ep['endpoint_id'], 0))
         claims = page['messages']
         # SQL end wraps on the next tick (filtered empty need not). Restart resets only this scan
@@ -1196,7 +1228,7 @@ class Host:
         # it before the first journal write, so unrelated callers can commit.
         actor_bindings = {}
         for msg in claims:
-            if not msg.get('delivery_actor'):
+            if not msg.get('delivery_actor') or msg['delivery_actor'].get('route') == 'terminal':
                 continue
             saved = self.db.execute('SELECT endpoint_id,state FROM deliveries WHERE message_id=?',
                                     (msg['message_id'],)).fetchone()
@@ -1216,6 +1248,18 @@ class Host:
             self.db.execute('INSERT OR IGNORE INTO deliveries VALUES(?,?,?,?,?,?)',
                 (msg['message_id'], origin, json.dumps(msg), 'received', None, time.time()))
             saved = self.db.execute('SELECT endpoint_id,state FROM deliveries WHERE message_id=?', (msg['message_id'],)).fetchone()
+            if transferred and msg['delivery_actor'].get('route') == 'terminal':
+                if saved['state'] == 'received':
+                    from native_notice import content_digest
+                    stored = self.db.execute('SELECT envelope FROM deliveries WHERE message_id=?',
+                                             (msg['message_id'],)).fetchone()
+                    envelope = json.loads(stored['envelope'])
+                    actor = msg['delivery_actor']
+                    if (actor['endpoint_id'] == ep['endpoint_id'] and actor['incarnation'] == ep['incarnation']
+                            and '_native_route' not in envelope and content_digest(envelope) == actor['content_hash']):
+                        self.db.execute("UPDATE deliveries SET endpoint_id=?,envelope=? WHERE message_id=? AND state='received'",
+                                        (ep['endpoint_id'], json.dumps(msg), msg['message_id']))
+                continue
             if transferred and (saved['endpoint_id'] != ep['endpoint_id'] or saved['state'] == 'received'):
                 from native_notice import bind_actor
                 binding = actor_bindings.get(msg['message_id'])
@@ -1233,12 +1277,15 @@ class Host:
                             (mid, ep['endpoint_id'], json.dumps(msg), 'received', None, time.time()))
             self.db.commit()
             row = self.db.execute('SELECT * FROM deliveries WHERE message_id=?', (mid,)).fetchone()
+            if row['endpoint_id'] != ep['endpoint_id']:
+                continue
             from native_consumer import owns, recover
             native_owned = owns(self.db, mid)
             local_envelope = json.loads(row['envelope'])
             pinned_native = local_envelope.get('_native_route') in ('native-v1', 'native-cc-v1')
             from native_cc import selected as cc_selected
-            native_selected = (row['state'] == 'received' and (pinned_native or
+            terminal_actor = local_envelope.get('delivery_actor', {}).get('route') == 'terminal'
+            native_selected = (not terminal_actor and row['state'] == 'received' and (pinned_native or
                                (ep.get('platform') == 'cdx'
                                 and self.config.get('native_queue_enabled') is True)
                                or cc_selected(self, ep)))
@@ -1366,6 +1413,15 @@ class Host:
             except (IdentityError, OSError):
                 self.delivery_status(ep['endpoint_id'], mid, 'endpoint_unavailable')
                 continue
+            if terminal_actor:
+                from identity import observe_tui_native
+                try:
+                    observed = observe_tui_native(ep)
+                except (IdentityError, OSError):
+                    observed = {}
+                if observed.get('thread_id') != local_envelope['delivery_actor']['native_id']:
+                    self.delivery_status(ep['endpoint_id'], mid, 'endpoint_unavailable')
+                    continue
             cache_kind = 'cc-cache' if ep['platform'] == 'cc' else 'codex-cache'
             observed_runtime = ep.get('observed_runtime_id') or ep['runtime_id']
             cache_path = Path.home()/'.local/state/tproj'/cache_kind/(hashlib.sha256(observed_runtime.encode()).hexdigest()+'.json')

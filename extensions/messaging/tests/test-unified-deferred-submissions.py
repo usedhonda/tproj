@@ -291,6 +291,31 @@ class AsyncSubmission(unittest.TestCase):
   result=self.control('cancel');self.assertFalse(result['cancelled']);self.assertEqual(result['control_reason'],'already_committed')
   self.assertEqual(self.remote_calls,['resolve'])
 
+ def test_explicit_resume_preserves_id_across_both_commit_boundaries(self):
+  real=self.host.hub
+  for commit_first in (False,True):
+   mid=f'resume-{commit_first}'
+   self.send(mid)
+   def disconnect(op,**kw):
+    if op=='submit':
+     if commit_first:real(op,**kw)
+     raise HubError('unavailable','fixture response lost')
+    return real(op,**kw)
+   self.host.hub=disconnect
+   self.work()
+   self.assertEqual(self.row(mid)['state'],'held')
+   self.host.hub=real
+   snapshot=self.host.db.execute('SELECT envelope FROM submissions WHERE message_id=?',(mid,)).fetchone()[0]
+   result=queue.control(self.host,{'endpoint_id':'dots-ep','service_id':'dots'},
+                        {'service_id':'dots','submission_id':mid,'resume':True},'reconcile')
+   self.assertEqual(result['work_state'],'hub_committed' if commit_first else 'pending')
+   self.work()
+   self.assertEqual(self.row(mid)['state'],'hub_committed')
+   self.assertEqual(self.host.db.execute('SELECT envelope FROM submissions WHERE message_id=?',(mid,)).fetchone()[0],snapshot)
+   self.assertEqual(self.hub._row('SELECT COUNT(*) FROM federated_outbox WHERE message_id=?',(mid,))[0],1)
+  self.hub.tick()
+  self.assertEqual(self.remote_calls.count('accept'),2)
+
  def test_public_controls_deny_other_endpoint_before_any_hub_query(self):
   self.send();real=self.host.hub;calls=[]
   self.host.hub=lambda *a,**kw:calls.append(a)

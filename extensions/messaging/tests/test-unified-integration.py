@@ -7,7 +7,9 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1] / 'unified'
 sys.path.insert(0, str(ROOT))
@@ -69,6 +71,57 @@ class Integration(unittest.TestCase):
         self.assertEqual(pasted, header+' '+body)
         literal, pasted = paste_parts('cc', header+' ', body)
         self.assertEqual(normalize_prompt(literal+'<pasted_content id="x">\n'+pasted+'\n</pasted_content id="x">'), header+' '+body)
+
+    def test_terminal_resume_guards_draft_then_delivers_original_once(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            hub = Hub(root/'hub.db', {'admin_token': 'admin', 'hosts': {'h': 'token'}})
+            host = Host({'journal': str(root/'journal.db')})
+            self.addCleanup(hub.close)
+            self.addCleanup(host.db.close)
+            call = lambda op, **kw: hub.dispatch(dict(kw, op=op, host_id='h', host_token='token'))
+            host.hub = call
+            hub.directory_import(dict(admin_token='admin', projects=[
+                dict(project_id='p', alias='project', host_id='h', path=tmp)]))
+            for eid, role in (('sender', 'cc'), ('old', 'cdx'), ('resumed', 'cdx')):
+                if eid == 'resumed':
+                    call('submit', message=dict(message_id='m', sender_endpoint='sender',
+                                               target='cdx', body='immutable body'))
+                    call('endpoint_retire', endpoint_id='old', preserve_mailbox=True)
+                call('endpoint_register', endpoint_id=eid, participant_id='p:'+role,
+                     session=eid, pane='%1', pid=10, pid_start=1, runtime_id=eid, platform=role)
+                if role == 'cdx':
+                    call('native_attest', endpoint_id=eid, native_kind='thread_id', native_id='exact-chat')
+            ep = dict(hub._row("SELECT * FROM endpoints WHERE endpoint_id='resumed'"),
+                      pid_start=1, project_path=tmp)
+            host.endpoints = [ep]
+            host.refreshed = time.monotonic()
+            captured = []
+            guard_code = 1
+            def run(argv, **kwargs):
+                if argv[0] == 'bash':
+                    return subprocess.CompletedProcess(argv, guard_code)
+                if argv[0:2] == ['tmux', 'load-buffer']:
+                    captured.append(kwargs['input'].decode())
+                self.assertEqual(argv[0], 'tmux')
+                return subprocess.CompletedProcess(argv, 0)
+            with (patch('identity._process_info', return_value={'pid_start': 1}),
+                  patch('identity.observe_tui_native', return_value={'thread_id': 'exact-chat'}),
+                  patch('host.subprocess.run', side_effect=run), patch('host.time.sleep'),
+                  patch('host.codex_transcript_presented', return_value=False)):
+                host._deliver_endpoint(ep)
+                waiting = call('query', endpoint_id='resumed', message_id='m')
+                self.assertEqual(waiting['delivery_reason'], 'draft_protected')
+                self.assertEqual(captured, [])
+                guard_code = 0
+                # The normal scan wraps when it reaches the end of this page.
+                host._deliver_endpoint(ep)
+                host._deliver_endpoint(ep)
+                self.assertEqual(len(captured), 1)
+                self.assertIn('[tproj-message:m] immutable body', captured[0])
+                host._deliver_endpoint(ep)
+                self.assertEqual(len(captured), 1)
+            self.assertEqual(hub._row("SELECT recipient_endpoint FROM messages WHERE message_id='m'")[0], 'old')
 
     def test_relative_status_uses_authenticated_project(self):
         with tempfile.TemporaryDirectory() as tmp:

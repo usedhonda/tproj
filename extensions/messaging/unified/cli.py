@@ -286,7 +286,7 @@ def main(argv: list[str] | None = None) -> int:
                 raise ClientError("inbox cursor must be non-negative and limit must be positive", "invalid_argument")
             result = rpc(cfg["socket"], _caller_request("inbox", session=args.session, **{"as": args.claimed_alias},
                                                         cursor=args.cursor, limit=args.limit))
-        elif args.target in ("message", "ack", "diagnose"):
+        elif args.target in ("message", "ack", "diagnose", "reconcile"):
             if not args.body: raise ClientError("message requires message ID")
             result = rpc(cfg["socket"], _caller_request(args.target, message_id=args.body, session=args.session,
                                                         **{"as": args.claimed_alias}))

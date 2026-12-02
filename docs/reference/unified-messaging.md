@@ -1700,6 +1700,36 @@ to a nonterminal server that cannot present it.
 A server registry record must not hide the live terminal from discovery or
 block its independent attestation. Only an absent previous endpoint of the
 same surface type can defer attestation for the existing handoff procedure.
+The owner Host derives the native ID from a live process and independently
+verified transcript header before asking the Hub to reuse the mailbox's
+existing kind label. A caller-supplied matching UUID cannot establish that
+continuity.
+
+The original recipient and immutable native attestation name the mailbox.
+Replies to a managed server prefer its unique, verified same-native terminal.
+If the terminal is absent, an exact reply can wait in the mailbox. A death
+observed by the owner Host retires the attested Cdx process while retaining
+its unpresented originals. The delivery worker can assign those rows
+to the verified terminal, using the existing delivery-owner record and
+incrementing its generation when the actor changes. Assignment and the
+begin-present gate serialize in Hub transactions. Reserved, uncertain,
+terminal, expired, and already replied rows stay fenced. The original
+endpoint, body and ID remain immutable.
+
+With native delivery disabled, a transferred original retains its terminal
+route. The Host requires a current observation of the matching TUI thread and
+the same draft and approval guards used for ordinary terminal delivery.
+An existing native route is never converted to terminal delivery. The
+delivery-owner and terminal-route metadata use the existing tables. An older
+Hub may hold transferred terminal rows because it only knows native
+transfers. Preserve these records and repair the runtime forward.
+
+Exact inbox, explicit recipient ACK and read-only safe-point notices use
+the same party rule as an exact query. Explicit ACK is a human or agent
+assertion after reading; it needs no adapter presentation reservation. The
+native adapter receipt still verifies its own reservation and incarnation.
+Use `doctor --as PROJECT.cdx` to distinguish an absent binding from a
+directory entry owned by another enrolled host after a project move.
 
 The owner Host remembers the tmux server PID, process start time and socket path
 from successful pane discovery. If that socket disappears while the same
@@ -1712,11 +1742,13 @@ directories and existing socket paths are not modified. A Host with no prior
 observation cannot infer a server to signal. Discovery failure and restoration
 are logged as state transitions, not silently treated as proof agents stopped.
 
-### Recovery acceptance follows the interrupted business message
+### Terminal draft protection
 
 The terminal guard treats dim text as a suggestion only if every visible
 segment of the prompt is dim or gray. A dim completion after undimmed input
 does not clear the draft fence.
+
+### Recovery acceptance follows the interrupted business message
 
 A transport probe and an interrupted business request are separate evidence.
 After recovery, an authorized request stopped before send/ID creation resumes

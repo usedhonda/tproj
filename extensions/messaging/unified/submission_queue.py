@@ -104,10 +104,10 @@ def local_view(host,ep,mid,*,diagnostic=False):
   return dict(view,**{k:v for k,v in result.items() if k not in ('state','thread_id','message_id')})
  return dict(result,target_address=row['target_address'],body=envelope['body'])
 
-def legacy_diagnostic(host,ep,mid):
+def legacy_diagnostic(host,ep,mid,*,native_continuity=False):
  """Expose only sender-owned legacy persistence; never schedule its work."""
  old=host.db.execute('SELECT * FROM submissions WHERE message_id=?',(mid,)).fetchone()
- if not old or old['endpoint_id']!=ep['endpoint_id']:return None
+ if not old or (old['endpoint_id']!=ep['endpoint_id'] and not native_continuity):return None
  envelope=json.loads(old['envelope'])
  status=host.hub('submission_status',endpoint_id=ep['endpoint_id'],message=envelope)
  if status.get('found'):
@@ -159,11 +159,14 @@ def work_once(host,*,now=None,limit=4):
 
 
 def control(host,ep,req,action):
- """Authenticated exact-ID control; never submits or releases dispatch fences."""
+ """Reconcile by default. Explicit resume schedules one immutable repeat."""
  mid=req.get('submission_id')
  if not isinstance(mid,str) or not mid or len(mid)>128:
   raise HubError('invalid_message','submission ID required')
  if action not in ('reconcile','cancel'):raise HubError('invalid_request','unknown submission control')
+ resume=req.get('resume',False)
+ if type(resume) is not bool or (resume and action!='reconcile'):
+  raise HubError('invalid_request','resume requires reconcile')
  row=host.db.execute('SELECT * FROM submission_work WHERE message_id=?',(mid,)).fetchone() if exists(host.db) else None
  # Deny before any Hub query or revealing whether another sender owns this ID.
  if not row or row['endpoint_id']!=ep.get('endpoint_id'):
@@ -198,9 +201,23 @@ def control(host,ep,req,action):
   return dict(receipt(row,envelope),operation=action,reconciled=True,
               **({'cancelled':False,'control_reason':'already_committed'} if action=='cancel' else {}))
  if action=='reconcile':
-  # Absence is never evidence of failed acceptance, nor permission to retry.
+  if resume and row['reason'] in TRANSIENT|{'worker_interrupted'}:
+   now=time.time()
+   # The Hub serializes the same ID and immutable payload under its unique
+   # key, and commits any federation outbox entry with that same transaction.
+   # A late first commit is therefore reconciled, including after this CAS.
+   scheduled=host.db.execute(
+    "UPDATE submission_work SET state='pending',reason=NULL,next_attempt=? "
+    "WHERE message_id=? AND endpoint_id=? AND state='held' AND reason=? "
+    "AND attempts=1 AND expires_at>?",
+    (now,mid,ep['endpoint_id'],row['reason'],now)).rowcount
+   host.db.commit()
+   if scheduled:
+    row=host.db.execute('SELECT * FROM submission_work WHERE message_id=?',(mid,)).fetchone()
+    return dict(receipt(row,envelope),operation=action,reconciled=False,control_reason='same_id_resume_scheduled')
   row=host.db.execute('SELECT * FROM submission_work WHERE message_id=?',(mid,)).fetchone()
-  return dict(receipt(row,envelope),operation=action,reconciled=False,control_reason='no_positive_commit_proof')
+  return dict(receipt(row,envelope),operation=action,reconciled=False,
+              control_reason='resume_not_eligible' if resume else 'no_positive_commit_proof')
  # The same durable CAS competes with worker.claim. attempts==0 deliberately
  # excludes even known pre-submit metadata retries: only untouched work cancels.
  changed=host.db.execute("UPDATE submission_work SET state='cancelled',reason='cancelled_before_dispatch' WHERE message_id=? AND endpoint_id=? AND state='pending' AND attempts=0",

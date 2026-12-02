@@ -249,6 +249,44 @@ class HubTest(unittest.TestCase):
         self.h = Hub(pathlib.Path(self.tmp.name)/'hub.db', {'admin_token':'adm','hosts':{'a':'ta','b':'tb'}})
         self.assertTrue(self.h.dispatch(dict(op='query', host_id='b', host_token='tb', endpoint_id='eb-new', message_id='m1'))['reader_is_recipient'])
 
+    def test_headless_reply_waits_and_resumes_on_exact_native_terminal(self):
+        self.h.db.execute("UPDATE endpoints SET platform='cdx',pane=NULL WHERE endpoint_id='eb'")
+        self.attest('b', 'eb')
+        terminal = dict(host_id='b', host_token='tb', endpoint_id='tui')
+        self.h.submit(dict(terminal, message=dict(message_id='from-server',
+            sender_endpoint='eb', target='proj.cc', body='Headless original')))
+        self.h.submit(dict(host_id='a', host_token='ta', message=dict(message_id='response',
+            sender_endpoint='ea', in_reply_to='from-server', body='Original reply')))
+        server = dict(terminal, endpoint_id='eb')
+        waiting = self.h.dispatch(dict(server, op='query', message_id='response'))
+        self.assertEqual(waiting['delivery_summary']['reason'], 'waiting_for_conversation_consumer')
+
+        self.reg('b', 'tb', 'tui', 'p:cdx', 3)
+        self.h.db.execute("UPDATE endpoints SET platform='cdx' WHERE endpoint_id='tui'")
+        self.attest('b', 'tui', 'another-thread')
+        self.assertEqual(self.h.dispatch(dict(terminal, op='claim', native_follow=True))['messages'], [])
+        self.h.dispatch(dict(terminal, op='endpoint_retire'))
+        self.reg('b', 'tb', 'resumed', 'p:cdx', 4)
+        self.h.db.execute("UPDATE endpoints SET platform='cdx' WHERE endpoint_id='resumed'")
+        self.attest('b', 'resumed')
+        terminal['endpoint_id'] = 'resumed'
+        self.assertEqual(self.h._reply_endpoint('eb')['endpoint_id'], 'resumed')
+        claimed, = self.h.dispatch(dict(terminal, op='claim', native_follow=True))['messages']
+        self.assertEqual(claimed['recipient_endpoint'], 'eb')
+        self.assertEqual(claimed['delivery_actor']['endpoint_id'], 'resumed')
+        self.assertEqual(self.h.dispatch(dict(server, op='claim'))['messages'], [])
+        self.h.dispatch(dict(terminal, op='endpoint_retire', preserve_mailbox=True))
+        self.reg('b', 'tb', 'after-restart', 'p:cdx', 5)
+        self.h.db.execute("UPDATE endpoints SET platform='cdx' WHERE endpoint_id='after-restart'")
+        self.h.dispatch(dict(terminal, op='native_attest', endpoint_id='after-restart',
+                             native_kind='session_id', native_id='native-thread', observed_header=True))
+        terminal['endpoint_id'] = 'after-restart'
+        resumed, = self.h.dispatch(dict(terminal, op='claim', native_follow=True))['messages']
+        self.assertEqual(resumed['delivery_actor']['generation'], 2)
+        self.assertEqual(resumed['recipient_endpoint'], 'eb')
+        self.h.dispatch(dict(terminal, op='receipt', state='presented', explicit_ack=True, message_id='response'))
+        self.assertEqual(self.h.dispatch(dict(server, op='query', message_id='response'))['state'], 'presented')
+
     def test_reply_evidence_survives_both_native_rotations(self):
         for host, endpoint in [('a', 'ea'), ('b', 'eb')]:
             self.h.db.execute("UPDATE endpoints SET platform='cdx' WHERE endpoint_id=?", (endpoint,))

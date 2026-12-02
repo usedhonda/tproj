@@ -349,8 +349,8 @@ class FederatedHub(Hub):
     def local_resolve(self, address=None, endpoint_id=None):
         if endpoint_id:
             ep = self._row('SELECT * FROM endpoints WHERE endpoint_id=? AND host_id=?', (endpoint_id, self.local_id))
-            if ep and ep['retired']:
-                ep = self._reply_endpoint(endpoint_id)
+            if ep:
+                ep = self._reply_mailbox(endpoint_id)
             if not ep:
                 raise HubError('no_recipient', 'original endpoint is unavailable')
         else:
@@ -500,9 +500,7 @@ class FederatedHub(Hub):
         # Commit the accepted message and its outbound retry record atomically.
         owned = not self.db.in_transaction
         if owned: self._tx()
-        if msg.get('in_reply_to') and original['sender_endpoint'] != evidence['endpoint']['endpoint_id']:
-            self.db.execute('UPDATE endpoints SET retired=1 WHERE endpoint_id=?', (original['sender_endpoint'],))
-        original_resolver, original_endpoint, original_reply = self._participant, self._new_message_recipient, self._reply_endpoint
+        original_resolver, original_endpoint, original_reply = self._participant, self._new_message_recipient, self._reply_mailbox
         try:
             self.remember_evidence(evidence, owner)
             self._participant = lambda address: evidence['participant'] if address == target else original_resolver(address)
@@ -510,7 +508,7 @@ class FederatedHub(Hub):
             if msg.get('in_reply_to'):
                 # The enrolled owner resolved this exact historical endpoint;
                 # foreign rows alone are not continuity authority.
-                self._reply_endpoint = lambda endpoint_id: evidence['endpoint'] if endpoint_id == original['sender_endpoint'] else original_reply(endpoint_id)
+                self._reply_mailbox = lambda endpoint_id: evidence['endpoint'] if endpoint_id == original['sender_endpoint'] else original_reply(endpoint_id)
             accepted = super().submit(req)
             if accepted.get('duplicate'):
                 if owned: self._commit()
@@ -531,7 +529,7 @@ class FederatedHub(Hub):
             if owned: self._rollback()
             raise
         finally:
-            self._participant, self._new_message_recipient, self._reply_endpoint = original_resolver, original_endpoint, original_reply
+            self._participant, self._new_message_recipient, self._reply_mailbox = original_resolver, original_endpoint, original_reply
         if not owned:
             return accepted
         if req.get('defer_flush') is True:

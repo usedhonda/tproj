@@ -217,6 +217,13 @@ class Hub:
         if ep["platform"] not in ("cc", "cdx") or kind not in ("thread_id", "session_id") or not isinstance(native, str) or not native:
             raise HubError("identity_rejected", "authenticated native identity required")
         old = self._row("SELECT * FROM endpoint_native WHERE endpoint_id=?", (ep["endpoint_id"],))
+        if not old and req.get('observed_header') is True and ep['platform'] == 'cdx':
+            kinds = self.db.execute(
+                '''SELECT DISTINCT n.native_kind FROM endpoint_native n JOIN endpoints e USING(endpoint_id)
+                   WHERE e.host_id=? AND e.participant_id=? AND e.platform='cdx' AND n.native_id=?''',
+                (host, ep['participant_id'], native)).fetchall()
+            if len(kinds) == 1:
+                kind = kinds[0]['native_kind']
         if old and (old["native_kind"] != kind or old["native_id"] != native):
             raise HubError("identity_rejected", "endpoint native identity is immutable")
         self.db.execute("INSERT OR IGNORE INTO endpoint_native VALUES(?,?,?)", (ep["endpoint_id"], kind, native))
@@ -266,9 +273,10 @@ class Hub:
                         and (dead_owner.get('observed_pid_start') is None
                              or str(dead_owner['observed_pid_start']) == str(old['pid_start'])))):
                 raise HubError('identity_rejected', 'independent dead-owner incarnation evidence required')
-            others = self._row('SELECT 1 FROM endpoints WHERE participant_id=? AND retired=0 AND endpoint_id NOT IN (?,?) LIMIT 1',
-                               (old['participant_id'], old['endpoint_id'], new['endpoint_id']))
-            if others:
+            others = self.db.execute('SELECT * FROM endpoints WHERE participant_id=? AND retired=0 AND endpoint_id NOT IN (?,?)',
+                                     (old['participant_id'], old['endpoint_id'], new['endpoint_id'])).fetchall()
+            if any(bool(new['pane']) == bool(ep['pane']) or not self._matching_native(new, ep)
+                   for ep in others):
                 raise HubError('ambiguous_target', 'another live owner prevents handoff')
             # Read the effective current actor, never rewrite original recipient.
             rows = self.db.execute("SELECT m.*,o.generation AS owner_generation FROM messages m LEFT JOIN native_delivery_owners o ON o.message_id=m.message_id WHERE COALESCE(o.actor_endpoint,m.recipient_endpoint)=? AND (o.message_id IS NULL OR o.actor_incarnation=?) AND m.state IN ('accepted','queued','adapter_received') AND m.expires_at>? AND NOT EXISTS (SELECT 1 FROM messages r JOIN endpoints re ON re.endpoint_id=r.sender_endpoint JOIN endpoint_native rn ON rn.endpoint_id=re.endpoint_id WHERE r.in_reply_to=m.message_id AND r.thread_id=m.thread_id AND (r.sender_endpoint=m.recipient_endpoint OR (re.participant_id=? AND re.host_id=? AND re.platform='cdx' AND rn.native_kind=? AND rn.native_id=?)))",
@@ -331,9 +339,34 @@ class Hub:
         successor = self._native_successor(old)
         return bool(successor and successor['endpoint_id'] == current['endpoint_id'])
 
+    def _presentation_terminal(self, original):
+        """Resolve an exact Cdx mailbox to a unique live terminal surface."""
+        if original['platform'] != 'cdx':
+            return None
+        if original['pane']:
+            terminal = self._native_successor(original) if original['retired'] else original
+        else:
+            rows = self.db.execute(
+                '''SELECT e.* FROM endpoint_native old
+                   JOIN endpoint_native n ON n.native_kind=old.native_kind AND n.native_id=old.native_id
+                   JOIN endpoints e ON e.endpoint_id=n.endpoint_id
+                   WHERE old.endpoint_id=? AND e.retired=0 AND e.pane IS NOT NULL
+                     AND e.host_id=? AND e.participant_id=? AND e.platform='cdx' LIMIT 2''',
+                (original['endpoint_id'], original['host_id'], original['participant_id'])).fetchall()
+            terminal = rows[0] if len(rows) == 1 else None
+        if (terminal and self._now() - terminal['last_heartbeat'] <= 30
+                and recipient.presentation_allowed(self, terminal)):
+            return terminal
+        return None
+
     def _reply_endpoint(self, historical_id):
         old = self._row("SELECT * FROM endpoints WHERE endpoint_id=?", (historical_id,))
-        if not old or not old["retired"]:
+        if not old:
+            return old
+        terminal = self._presentation_terminal(old)
+        if terminal is not None:
+            return terminal
+        if not old['retired']:
             return old
         participant = self._row("SELECT * FROM participants WHERE participant_id=?", (old["participant_id"],))
         if not participant:
@@ -341,6 +374,19 @@ class Hub:
         if participant["project_id"] is None and participant["kind"] == "openclaw":
             return self._endpoint_for_send(participant)
         return self._native_successor(old)
+
+    def _reply_mailbox(self, historical_id):
+        """Keep a reply for a verified conversation while its surface is absent."""
+        route = self._reply_endpoint(historical_id)
+        if route is not None:
+            return route
+        old = self._row('SELECT * FROM endpoints WHERE endpoint_id=?', (historical_id,))
+        if (old and old['platform'] == 'cdx'
+                and self._row('SELECT 1 FROM endpoint_native WHERE endpoint_id=?', (historical_id,))):
+            owner = self._row('SELECT host_id FROM participants WHERE participant_id=?', (old['participant_id'],))
+            if owner and owner['host_id'] == old['host_id']:
+                return old
+        return None
 
     def _tx(self): self.db.execute("BEGIN IMMEDIATE")
     def _commit(self): self.db.execute("COMMIT")
@@ -441,8 +487,10 @@ class Hub:
                 row['kind'] = party['kind']
                 if self._maintenance() in ('stopped', 'probe'):
                     raise HubError('maintenance', 'ordinary new messages are paused')
-                self._new_message_recipient(party)
+                endpoint = self._new_message_recipient(party)
                 row.update(available=True, state='ready')
+                if endpoint['platform'] == 'cdx' and not endpoint['pane']:
+                    row['presentation'] = 'native_consumer_required'
             except HubError as exc:
                 known = {'unknown_target', 'no_recipient', 'ambiguous_target',
                          'endpoint_unavailable', 'identity_rejected', 'maintenance'}
@@ -590,8 +638,8 @@ class Hub:
                     (prepared['submission_id'], original['message_id'], prepared['body']))
                 if not committed and (not prepared or prepared['submission_id'] != mid or prepared['body'] != body):
                     raise HubError('id_conflict', 'claimed work requires its immutable prepared reply')
-            recipient = self._reply_endpoint(original["sender_endpoint"])
-            if not recipient or recipient["retired"]:
+            recipient = self._reply_mailbox(original["sender_endpoint"])
+            if not recipient:
                 raise HubError("no_recipient", "original sender endpoint is unavailable")
             target = self._row("SELECT address FROM participants WHERE participant_id=?", (recipient["participant_id"],))[0]
             if msg.get("thread_id") and msg["thread_id"] != original["thread_id"]:
@@ -606,16 +654,20 @@ class Hub:
         self._validate_admission(mid)
         return {"message_id": mid, "state": "queued"}
 
-    def inbox(self, req):
-        host = self._auth(req)
-        ep = self._host_endpoint(host, req.get("endpoint_id"))
-        cursor = int(req.get("cursor") or 0)
-        limit = min(max(int(req.get("limit", 100)), 1), 100)
+    def _mailbox_parties(self, ep):
         parties = [ep['endpoint_id']]
         parties.extend(row['endpoint_id'] for row in self.db.execute(
             'SELECT endpoint_id FROM endpoints WHERE endpoint_id<>? AND participant_id=? AND host_id=? AND platform=?',
             (ep['endpoint_id'], ep['participant_id'], ep['host_id'], ep['platform']))
             if self._same_native_party(ep, row['endpoint_id']))
+        return parties
+
+    def inbox(self, req):
+        host = self._auth(req)
+        ep = self._host_endpoint(host, req.get("endpoint_id"))
+        cursor = int(req.get("cursor") or 0)
+        limit = min(max(int(req.get("limit", 100)), 1), 100)
+        parties = self._mailbox_parties(ep)
         placeholders = ','.join('?' for _ in parties)
         pending_only = req.get('pending_only', False)
         if type(pending_only) is not bool:
@@ -723,11 +775,11 @@ class Hub:
         owner = self._auth(req)
         actor = self._host_endpoint(owner, req.get('endpoint_id'))
         msg = dict(req.get('message') or {})
-        if msg.get('sender_endpoint') != actor['endpoint_id']:
+        if not self._same_native_party(actor, msg.get('sender_endpoint')):
             raise HubError('identity_rejected', 'submission actor mismatch')
         row = self._row('SELECT message_id,state,thread_id,in_reply_to,sender_endpoint,payload_hash FROM messages WHERE message_id=?', (msg.get('message_id'),))
         if not row: return {'found': False}
-        if row['sender_endpoint'] != actor['endpoint_id']:
+        if row['sender_endpoint'] != msg.get('sender_endpoint'):
             raise HubError('identity_rejected', 'submission is owned by another sender')
         target = msg.get('target')
         redirect = self._redirect_target(target) if isinstance(target, str) else None
@@ -759,19 +811,20 @@ class Hub:
         except (TypeError, ValueError):
             cursor = 0
         cursor = max(cursor, 0)
+        parties = self._mailbox_parties(ep)
+        placeholders = ','.join('?' for _ in parties)
         rows = self.db.execute(
             "SELECT m.rowid AS sequence, m.message_id, m.state, m.kind, m.created_at, "
             "p.address AS sender_address "
             "FROM messages m JOIN endpoints e ON e.endpoint_id=m.sender_endpoint "
             "JOIN participants p ON p.participant_id=e.participant_id "
-            "WHERE m.recipient_endpoint=? AND m.rowid>? "
+            f"WHERE m.recipient_endpoint IN ({placeholders}) AND m.rowid>? "
             "AND m.state IN ('accepted','queued','adapter_received','dispatching','uncertain') "
             "AND NOT EXISTS (SELECT 1 FROM messages reply "
             "WHERE reply.in_reply_to=m.message_id "
-            "AND reply.sender_endpoint=m.recipient_endpoint "
-            "AND reply.recipient_endpoint=m.sender_endpoint) "
+            f"AND reply.sender_endpoint IN ({placeholders})) "
             "AND m.expires_at>? ORDER BY m.rowid LIMIT ?",
-            (ep["endpoint_id"], cursor, self._now(), limit),
+            (*parties, cursor, *parties, self._now(), limit),
         ).fetchall()
         return {"messages": [dict(row) for row in rows],
                 "next_cursor": rows[-1]["sequence"] if rows else cursor}
@@ -844,6 +897,8 @@ class Hub:
                 item['delivery_actor'] = dict(endpoint_id=owner['actor_endpoint'], incarnation=owner['actor_incarnation'],
                     native_kind=owner['native_kind'], native_id=owner['native_id'], generation=owner['generation'],
                     original_recipient=owner['original_recipient'], content_hash=owner['content_hash'])
+                if self._terminal_delivery(item['message_id']):
+                    item['delivery_actor']['route'] = 'terminal'
             encoded_origin = item.pop('external_origin_json', None)
             if encoded_origin is not None:
                 try:
@@ -882,11 +937,14 @@ class Hub:
                     or owner['actor_incarnation'] != ep['incarnation']
                     or owner['content_hash'] != content_digest(dict(msg))):
                 raise HubError('identity_rejected', 'current native delivery owner mismatch')
-            if not native:
+            if not native and not self._terminal_delivery(msg['message_id']):
                 raise HubError('identity_rejected', 'transferred originals require native presentation')
         elif msg['recipient_endpoint'] != ep['endpoint_id']:
             raise HubError('unauthorized', 'only current recipient may present')
         return owner
+
+    def _terminal_delivery(self, message_id):
+        return self._row('SELECT 1 FROM metadata WHERE key=?', ('terminal_delivery:' + message_id,)) is not None
 
     def _actor_reservation(self, msg, ep, owner, req):
         marker = self._row('SELECT * FROM endpoint_native WHERE endpoint_id=?', (ep['endpoint_id'],))
@@ -975,17 +1033,61 @@ class Hub:
             ep=self._host_endpoint(host,req.get("endpoint_id"))
             if not recipient.presentation_allowed(self, ep):
                 raise HubError('endpoint_unavailable', 'another surface holds this native MSG consumer fence')
+            origins = [ep['endpoint_id']]
+            terminal_follow = req.get('terminal_follow') is True
+            if (req.get('native_follow') is True or terminal_follow) and ep['platform'] == 'cdx' and ep['pane']:
+                historical = self.db.execute(
+                    '''SELECT e.* FROM endpoint_native n JOIN endpoints e USING(endpoint_id)
+                       JOIN endpoint_native current ON current.native_kind=n.native_kind AND current.native_id=n.native_id
+                       WHERE current.endpoint_id=? AND e.host_id=? AND e.participant_id=?
+                         AND e.platform='cdx' AND (e.retired=1 OR e.pane IS NULL)''',
+                    (ep['endpoint_id'], host, ep['participant_id'])).fetchall()
+                for original in historical:
+                    terminal = self._presentation_terminal(original)
+                    if terminal and terminal['endpoint_id'] == ep['endpoint_id']:
+                        origins.append(original['endpoint_id'])
             limit=min(max(int(req.get("limit",100)),1),1000)
             # Optional keyset scan on the existing immutable insertion sequence.
             # Default callers retain their historical created-at ordering.
             boundary = ' AND m.rowid>?' if after is not None else ''
             order = 'm.rowid' if after is not None else 'm.created_at,m.message_id'
-            params = (ep['endpoint_id'], ep['incarnation'], now) + ((after,) if after is not None else ()) + (limit,)
-            rows=self.db.execute("SELECT m.rowid AS sequence,m.* FROM messages m LEFT JOIN native_delivery_owners o ON o.message_id=m.message_id WHERE COALESCE(o.actor_endpoint,m.recipient_endpoint)=? AND (o.message_id IS NULL OR o.actor_incarnation=?) AND m.expires_at>? AND m.state IN ('accepted','queued','adapter_received') AND NOT EXISTS (SELECT 1 FROM messages reply WHERE reply.in_reply_to=m.message_id AND reply.sender_endpoint=COALESCE(o.actor_endpoint,m.recipient_endpoint))" + boundary + " ORDER BY " + order + " LIMIT ?", params).fetchall()
+            origins_sql = ','.join('?' for _ in origins)
+            params = (*origins, *origins, now) + ((after,) if after is not None else ()) + (limit,)
+            rows = self.db.execute(
+                'SELECT m.rowid AS sequence,m.* FROM messages m '
+                'LEFT JOIN native_delivery_owners o ON o.message_id=m.message_id '
+                'LEFT JOIN endpoints actor ON actor.endpoint_id=o.actor_endpoint '
+                f'WHERE ((o.message_id IS NULL AND m.recipient_endpoint IN ({origins_sql})) '
+                f'OR (o.actor_endpoint IN ({origins_sql}) AND o.actor_incarnation=actor.incarnation)) '
+                "AND m.expires_at>? AND m.state IN ('accepted','queued','adapter_received') "
+                'AND NOT EXISTS (SELECT 1 FROM messages reply WHERE reply.in_reply_to=m.message_id '
+                'AND reply.sender_endpoint=COALESCE(o.actor_endpoint,m.recipient_endpoint))'
+                + boundary + ' ORDER BY ' + order + ' LIMIT ?', params).fetchall()
             scanned_sequence = rows[-1]['sequence'] if rows else 0
             if self._maintenance() == "probe": rows=[r for r in rows if r["message_id"] in set(self.config.get("probe_message_ids", []))]
+            eligible = []
+            for row in rows:
+                owner = self._row('SELECT actor_endpoint FROM native_delivery_owners WHERE message_id=?',
+                                  (row['message_id'],))
+                actor_id = owner['actor_endpoint'] if owner else row['recipient_endpoint']
+                if actor_id != ep['endpoint_id']:
+                    if self.response_evidence(row)['response_state'] == 'recipient_replied':
+                        continue
+                    terminal_route = self._terminal_delivery(row['message_id'])
+                    if owner and terminal_follow and not terminal_route:
+                        continue  # Never downgrade an existing native reservation route.
+                    self.db.execute('INSERT INTO native_delivery_owners VALUES(?,?,?,?,?,1) '
+                        'ON CONFLICT(message_id) DO UPDATE SET actor_endpoint=excluded.actor_endpoint, '
+                        'actor_incarnation=excluded.actor_incarnation,generation=generation+1 '
+                        'WHERE actor_endpoint<>excluded.actor_endpoint',
+                        (row['message_id'], row['recipient_endpoint'], ep['endpoint_id'],
+                         ep['incarnation'], content_digest(dict(row))))
+                    if terminal_follow and not owner:
+                        self.db.execute('INSERT INTO metadata VALUES(?,?)',
+                                        ('terminal_delivery:' + row['message_id'], '1'))
+                eligible.append(row)
             errors = []
-            rows=self.message_views(rows, errors=errors)
+            rows=self.message_views(eligible, errors=errors)
             for r in rows: self.db.execute("UPDATE messages SET state='adapter_received',adapter_received_at=? WHERE message_id=?",(now,r["message_id"]))
             self._commit()
         except Exception:
@@ -1008,8 +1110,14 @@ class Hub:
             if not msg:
                 raise HubError("not_found", "message not found")
             ep = self._host_endpoint(host, req.get("endpoint_id"))
-            owner = self._delivery_actor(msg, ep, native=True)
-            if owner:
+            explicit_ack = req.get('explicit_ack') is True and state == 'presented'
+            if explicit_ack:
+                if not self._same_native_party(ep, msg['recipient_endpoint']):
+                    raise HubError('identity_rejected', 'only the authenticated recipient may acknowledge')
+                owner = None
+            else:
+                owner = self._delivery_actor(msg, ep, native=True)
+            if owner and not self._terminal_delivery(msg['message_id']):
                 key, expected = self._actor_reservation(msg, ep, owner, req)
                 saved = self._row('SELECT value FROM metadata WHERE key=?', (key,))
                 if state == 'presented' and (not saved or saved[0] != expected):
@@ -1043,6 +1151,8 @@ class Hub:
             if not recipient.presentation_allowed(self, ep):
                 raise HubError('endpoint_unavailable', 'MSG presentation surface was revoked')
             if native:
+                if owner and self._terminal_delivery(msg['message_id']):
+                    raise HubError('identity_rejected', 'terminal delivery route is already assigned')
                 marker = self._row("SELECT * FROM endpoint_native WHERE endpoint_id=?", (ep["endpoint_id"],))
                 if (ep["platform"] not in ("cdx", "cc") or not marker
                         or any(not isinstance(req.get(k), str) or not req[k]
@@ -1157,7 +1267,7 @@ class Hub:
         receipt = self._row('SELECT state,evidence,at FROM receipts WHERE message_id=?', (message['message_id'],))
         owner = self._row('SELECT actor_endpoint,actor_incarnation FROM native_delivery_owners WHERE message_id=?', (message['message_id'],))
         actor_id = owner['actor_endpoint'] if owner else message['recipient_endpoint']
-        endpoint = self._row('SELECT retired,incarnation FROM endpoints WHERE endpoint_id=?', (actor_id,))
+        endpoint = self._row('SELECT * FROM endpoints WHERE endpoint_id=?', (actor_id,))
         if owner and endpoint and owner['actor_incarnation'] != endpoint['incarnation']:
             endpoint = None
         presented = state == 'presented' or bool(receipt and receipt['state'] == 'presented')
@@ -1177,10 +1287,14 @@ class Hub:
             status = 'action_required'
             reason = ('ttl_elapsed_outcome_unknown' if state in ('dispatching', 'uncertain')
                       else 'ttl_elapsed_before_presentation')
-        elif not endpoint or endpoint['retired']:
-            status, reason = 'action_required', 'pinned_recipient_unavailable'
         elif state == 'uncertain':
             status, reason = 'action_required', 'presentation_outcome_unknown'
+        elif state in ('accepted', 'queued', 'adapter_received') and endpoint and endpoint['platform'] == 'cdx' and (
+                (not endpoint['pane'] or endpoint['retired']) and
+                self._row('SELECT 1 FROM endpoint_native WHERE endpoint_id=?', (actor_id,))):
+            status, reason = 'waiting', 'waiting_for_conversation_consumer'
+        elif not endpoint or endpoint['retired']:
+            status, reason = 'action_required', 'pinned_recipient_unavailable'
         else:
             status, reason = 'waiting', 'presentation_in_progress' if state == 'dispatching' else 'pending'
         observed_at = None
@@ -1310,7 +1424,21 @@ class Hub:
         if op=="native_handoff": return self._handoff_native_delivery(req, dead_owner=req.get('dead_owner'))
         if op=="endpoint_register": return self.register(req)
         if op=="endpoint_retire":
-            host=self._auth(req); self._host_endpoint(host,req["endpoint_id"]); self.db.execute("UPDATE endpoints SET retired=1 WHERE endpoint_id=?",(req["endpoint_id"],)); self.db.execute("UPDATE messages SET state='stale_session' WHERE recipient_endpoint=? AND state IN ('accepted','queued','adapter_received')",(req["endpoint_id"],)); return {"retired":req["endpoint_id"]}
+            host = self._auth(req)
+            self._tx()
+            try:
+                ep = self._host_endpoint(host, req['endpoint_id'])
+                preserve = (req.get('preserve_mailbox') is True and ep['platform'] == 'cdx'
+                            and self._row('SELECT 1 FROM endpoint_native WHERE endpoint_id=?', (ep['endpoint_id'],)))
+                self.db.execute('UPDATE endpoints SET retired=1 WHERE endpoint_id=?', (ep['endpoint_id'],))
+                if not preserve:
+                    self.db.execute("UPDATE messages SET state='stale_session' WHERE recipient_endpoint=? AND state IN ('accepted','queued','adapter_received')",
+                                    (ep['endpoint_id'],))
+                self._commit()
+                return {'retired': ep['endpoint_id']}
+            except Exception:
+                self._rollback()
+                raise
         if op == "endpoints_list":
             host = self._auth(req)
             sql = "SELECT * FROM endpoints WHERE host_id=?"
