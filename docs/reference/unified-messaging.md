@@ -1753,6 +1753,18 @@ The terminal guard treats dim text as a suggestion only if every visible
 segment of the prompt is dim or gray. A dim completion after undimmed input
 does not clear the draft fence.
 
+The adapter uses only a recent prompt observation to bridge the delay before
+the terminal redraws. An old running marker in a statusline cache does not
+prevent the live guard from checking the current composer, draft, and approval
+screen. The timestamp of the prompt matters independently of when the cache
+file was last refreshed.
+
+Codex TUI transcript discovery, native binding and exact-prompt receipt
+recovery recognize both CLI and VS Code source labels for the same
+`codex-tui` user conversation. The owner, native ID, project header and
+exact prompt hash still have to match. Keep ambiguous journal state until
+the Hub confirms a recovered receipt.
+
 ### Recovery acceptance follows the interrupted business message
 
 A transport probe and an interrupted business request are separate evidence.

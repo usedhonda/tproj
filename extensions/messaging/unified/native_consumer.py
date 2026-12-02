@@ -10,6 +10,7 @@ import time
 
 from native_notice import content_digest, prepare, verify, verify_record, validate_actor
 from protocol import HubError, success, NATIVE_CONTEXT_LIMIT
+from identity import CODEX_TUI_ROLLOUT_SOURCES
 
 BACKEND_VERSION = 5
 
@@ -70,7 +71,7 @@ def _native_path(ep, native, payload=None):
         meta = header.get('payload', {})
         project = ep.get('project_path') or ep.get('path')
         if (stat.st_uid != os.getuid() or header.get('type') != 'session_meta'
-                or meta.get('id') != nid or meta.get('source') != 'cli'
+                or meta.get('id') != nid or meta.get('source') not in CODEX_TUI_ROLLOUT_SOURCES
                 or meta.get('originator') != 'codex-tui' or meta.get('thread_source') != 'user'
                 or not project or Path(meta.get('cwd', '')).resolve() != Path(project).resolve()
                 or (payload is not None and Path(payload.get('cwd', '')).resolve() != Path(project).resolve())):

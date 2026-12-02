@@ -1371,10 +1371,10 @@ class Host:
                     pass  # older/unavailable hub leaves presentation unknown
             if (row['state'] in ('dispatching', 'uncertain') and ep['platform'] == 'cdx'
                     and codex_transcript_presented(receipt_ep, row['prompt_hash'])):
-                self.db.execute("UPDATE deliveries SET state='presented' WHERE message_id=?", (mid,))
-                self.db.commit()
                 self.hub('receipt', endpoint_id=ep['endpoint_id'], message_id=mid,
                          state='presented', evidence='bound Codex transcript exact prompt hash')
+                self.db.execute("UPDATE deliveries SET state='presented' WHERE message_id=?", (mid,))
+                self.db.commit()
                 row = self.db.execute('SELECT * FROM deliveries WHERE message_id=?', (mid,)).fetchone()
             if row['state'] in ('dispatching', 'uncertain') and ep['platform'] == 'cc':
                 observed_runtime = ep.get('observed_runtime_id') or ep['runtime_id']
@@ -1435,7 +1435,14 @@ class Host:
             cache_path = Path.home()/'.local/state/tproj'/cache_kind/(hashlib.sha256(observed_runtime.encode()).hexdigest()+'.json')
             try:
                 observed = json.loads(cache_path.read_text())
-                if observed.get('pane_id') == ep['pane'] and (observed.get('turn_state') == 'running' or observed.get('event') == 'prompt'):
+                if ep['platform'] == 'cc':
+                    started = observed.get('last_user_prompt_at') if observed.get('turn_state') == 'running' else None
+                else:
+                    started = observed.get('observed_at') if observed.get('event') == 'prompt' else None
+                # Statusline sampling can keep an abandoned running hint fresh
+                # indefinitely. Only a recent prompt can bridge render lag.
+                if (observed.get('pane_id') == ep['pane'] and type(started) in (int, float)
+                        and -2 <= time.time() - started <= 5):
                     self.delivery_status(ep['endpoint_id'], mid, 'busy')
                     continue
             except (OSError, ValueError): pass

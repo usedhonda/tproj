@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Protected mailbox transitions and terminal adapter integration, no live sends."""
+import hashlib
 import importlib.util
 import json
 import os
@@ -96,8 +97,13 @@ class Integration(unittest.TestCase):
                     call('native_attest', endpoint_id=eid, native_kind='thread_id', native_id='exact-chat')
             ep = dict(hub._row("SELECT * FROM endpoints WHERE endpoint_id='resumed'"),
                       pid_start=1, project_path=tmp)
-            host.endpoints = [ep]
+            sender = dict(hub._row("SELECT * FROM endpoints WHERE endpoint_id='sender'"), pid_start=1)
+            host.endpoints = [ep, sender]
             host.refreshed = time.monotonic()
+            cache = root/'.local/state/tproj/cc-cache'/(hashlib.sha256(b'sender').hexdigest()+'.json')
+            cache.parent.mkdir(parents=True)
+            cache.write_text(json.dumps(dict(pane_id='%1', turn_state='running',
+                last_user_prompt_at=time.time()-3600, observed_at=time.time())))
             captured = []
             guard_code = 1
             def run(argv, **kwargs):
@@ -110,7 +116,11 @@ class Integration(unittest.TestCase):
             with (patch('identity._process_info', return_value={'pid_start': 1}),
                   patch('identity.observe_tui_native', return_value={'thread_id': 'exact-chat'}),
                   patch('host.subprocess.run', side_effect=run), patch('host.time.sleep'),
+                  patch.object(Path, 'home', return_value=root),
                   patch('host.codex_transcript_presented', return_value=False)):
+                host._deliver_endpoint(sender)
+                outbound_status = call('query', endpoint_id='sender', message_id='outbound')
+                self.assertEqual(outbound_status['delivery_reason'], 'draft_protected')
                 host._deliver_endpoint(ep)
                 waiting = call('query', endpoint_id='resumed', message_id='m')
                 self.assertEqual(waiting['delivery_reason'], 'draft_protected')

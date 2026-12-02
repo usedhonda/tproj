@@ -197,6 +197,7 @@ def _conversation_matches(endpoint: Mapping[str, Any], context: Mapping[str, Any
 
 
 _NATIVE_THREAD_ID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.IGNORECASE)
+CODEX_TUI_ROLLOUT_SOURCES = ('cli', 'vscode')
 
 
 def _native_rollout_metadata(thread_id: str, sessions_root: Path) -> list[dict[str, Any]]:
@@ -614,7 +615,7 @@ def observe_tui_native(endpoint, *, sessions_root=None, inspect_process=_process
                 if (header.get('type') != 'session_meta' or not _NATIVE_THREAD_ID.fullmatch(native)
                         or not path.name.endswith('-' + native + '.jsonl')
                         or meta.get('originator') != 'codex-tui'
-                        or meta.get('source') not in ('cli', 'vscode')
+                        or meta.get('source') not in CODEX_TUI_ROLLOUT_SOURCES
                         or meta.get('thread_source', 'user') != 'user'
                         or not endpoint.get('project_path')
                         or _canonical(meta.get('cwd')) != _canonical(endpoint['project_path'])):

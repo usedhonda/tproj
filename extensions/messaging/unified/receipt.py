@@ -9,8 +9,10 @@ import re
 
 try:
     from .cli import DEFAULT_CONFIG, ClientError, config, rpc, _caller_request
+    from .identity import CODEX_TUI_ROLLOUT_SOURCES
 except ImportError:  # installed standalone module
     from cli import DEFAULT_CONFIG, ClientError, config, rpc, _caller_request
+    from identity import CODEX_TUI_ROLLOUT_SOURCES
 
 MESSAGE_RE = re.compile(r"\[tproj-message:([^\]\s]+)\]")
 
@@ -85,7 +87,7 @@ def codex_transcript_presented(endpoint: dict, prompt_hash: str, *, sessions_roo
             header = json.loads(stream.readline(65537))
             meta = header.get("payload", {})
             if (header.get("type") != "session_meta" or meta.get("id") != native
-                    or meta.get("source") != "cli" or meta.get("originator") != "codex-tui"
+                    or meta.get("source") not in CODEX_TUI_ROLLOUT_SOURCES or meta.get("originator") != "codex-tui"
                     or meta.get("thread_source") != "user"):
                 return False
             project = endpoint.get("project_path") or endpoint.get("path")

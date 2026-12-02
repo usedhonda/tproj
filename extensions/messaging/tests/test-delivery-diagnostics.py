@@ -2,6 +2,7 @@ import sys, tempfile, unittest, os
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'unified'))
 from host import Host
+from protocol import HubError
 
 class DiagnosticsTest(unittest.TestCase):
  def test_notification_diagnostics_preserve_party_and_host_boundaries(self):
@@ -86,6 +87,8 @@ class DiagnosticsTest(unittest.TestCase):
    def write(item):path.write_text(json.dumps(header)+'\n'+json.dumps(item)+'\n')
    write(user)
    self.assertTrue(codex_transcript_presented(ep,digest,sessions_root=root))
+   header['payload']['source']='vscode';write(user)
+   self.assertTrue(codex_transcript_presented(ep,digest,sessions_root=root))
    import time
    from unittest.mock import patch
    host=Host({'journal':str(root/'host.db'),'delivery_enabled':True})
@@ -97,6 +100,14 @@ class DiagnosticsTest(unittest.TestCase):
     host.delivery_tick()
    self.assertEqual(host.db.execute('SELECT state FROM deliveries').fetchone()[0],'uncertain')
    with patch('host.codex_transcript_presented',side_effect=lambda endpoint,digest:codex_transcript_presented(endpoint,digest,sessions_root=root)):
+    previous=host.hub
+    def lost_receipt(op,**fields):
+     if op=='receipt' and fields['state']=='presented':
+      raise HubError('unavailable','fixture lost response')
+     return previous(op,**fields)
+    with patch.object(host,'hub',side_effect=lost_receipt):
+     host.delivery_tick()
+    self.assertEqual(host.db.execute('SELECT state FROM deliveries').fetchone()[0],'uncertain')
     host.delivery_tick()
    self.assertEqual(host.db.execute('SELECT state FROM deliveries').fetchone()[0],'presented')
    self.assertTrue(any(op=='receipt' and fields.get('state')=='presented' for op,fields in calls))
@@ -110,6 +121,8 @@ class DiagnosticsTest(unittest.TestCase):
                    {'type':'response_item','payload':dict(user['payload'],content=[{'type':'input_text','text':'quoted '+prompt}])}]:
     write(invalid);self.assertFalse(codex_transcript_presented(ep,digest,sessions_root=root))
    write(user); header['payload']['id']='different';write(user)
+   self.assertFalse(codex_transcript_presented(ep,digest,sessions_root=root))
+   header['payload'].update(id=native,source='api');write(user)
    self.assertFalse(codex_transcript_presented(ep,digest,sessions_root=root))
 
  def test_native_host_ignores_self_asserted_operator_flag(self):
