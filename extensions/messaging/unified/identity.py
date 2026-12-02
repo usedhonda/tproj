@@ -9,11 +9,13 @@ from __future__ import annotations
 
 import contextlib
 import json
+import logging
 import ctypes
 import os
 from pathlib import Path
 import re
 import shlex
+import signal
 import sqlite3
 import socket
 import subprocess
@@ -415,19 +417,66 @@ def discover_endpoints(registry_root: str | os.PathLike[str], host_id: str,
     return sorted(found, key=lambda item: item["endpoint_id"])
 
 
+_TMUX_SERVER = None
+_TMUX_RECOVERY_AT = 0.0
+_TMUX_UNAVAILABLE = False
+
+
+def _recover_tmux_socket():
+    """Recreate only a previously observed server's missing control socket."""
+    global _TMUX_RECOVERY_AT
+    if not _TMUX_SERVER or time.monotonic() - _TMUX_RECOVERY_AT < 10:
+        return False
+    pid, started, socket_path = _TMUX_SERVER
+    path = Path(socket_path)
+    if os.path.lexists(path):
+        return False
+    try:
+        parent = path.parent.lstat()
+        if path.parent.is_symlink() or parent.st_uid != os.getuid() or parent.st_mode & 0o077:
+            return False
+        live = _process_info(pid)
+        command = shlex.split(live['command'])
+        if (live['uid'] != os.getuid() or live['pid_start'] != started
+                or not command or Path(command[0]).name != 'tmux'):
+            return False
+        _TMUX_RECOVERY_AT = time.monotonic()
+        os.kill(pid, signal.SIGUSR1)
+        return True
+    except (OSError, IdentityError, ValueError, KeyError):
+        return False
+
+
 def _tmux_rows() -> list[dict[str, str]]:
     """Read tproj pane tags without treating tags as process identity."""
-    fmt = "#{session_name}\t#{pane_id}\t#{pane_pid}\t#{pane_current_path}\t#{@project}\t#{@alias}\t#{@role}"
-    result = subprocess.run(["tmux", "list-panes", "-a", "-F", fmt],
-                            capture_output=True, text=True, check=False)
+    global _TMUX_SERVER, _TMUX_UNAVAILABLE
+    fmt = "#{session_name}\t#{pane_id}\t#{pane_pid}\t#{pane_current_path}\t#{@project}\t#{@alias}\t#{@role}\t#{pid}\t#{socket_path}"
+    argv = ["tmux", "list-panes", "-a", "-F", fmt]
+    result = subprocess.run(argv, capture_output=True, text=True, check=False, timeout=5)
+    if result.returncode and _recover_tmux_socket():
+        result = subprocess.run(argv, capture_output=True, text=True, check=False, timeout=5)
     if result.returncode:
+        if not _TMUX_UNAVAILABLE:
+            logging.getLogger(__name__).warning('tmux discovery unavailable; existing agents are not assumed stopped')
+        _TMUX_UNAVAILABLE = True
         return []
+    if _TMUX_UNAVAILABLE:
+        logging.getLogger(__name__).warning('tmux control connection restored')
+    _TMUX_UNAVAILABLE = False
     rows = []
     for line in result.stdout.splitlines():
         fields = line.split("\t")
-        if len(fields) != 7:
+        if len(fields) != 9:
             continue
-        session, pane, pane_pid, current_path, project, alias, role = fields
+        session, pane, pane_pid, current_path, project, alias, role, server_pid, socket_path = fields
+        if server_pid.isdigit() and socket_path.startswith('/'):
+            if not _TMUX_SERVER or _TMUX_SERVER[0] != int(server_pid) or _TMUX_SERVER[2] != socket_path:
+                try:
+                    process = _process_info(int(server_pid))
+                    if process['uid'] == os.getuid():
+                        _TMUX_SERVER = (int(server_pid), process['pid_start'], socket_path)
+                except (IdentityError, OSError, KeyError, ValueError):
+                    pass
         if pane_pid.isdigit():
             rows.append({"session": session, "pane": pane, "pane_pid": pane_pid,
                          "current_path": current_path, "project": project,
@@ -559,7 +608,8 @@ def discover_tmux_endpoints(host_id: str, projects: Iterable[Mapping[str, Any]],
             project_by_path[_canonical(project["path"])] = project
         if project.get("alias"):
             project_by_alias[str(project["alias"])] = project
-    occupied = {str(item.get("participant_id")) for item in existing if item.get("participant_id")}
+    occupied = {str(item.get("participant_id")) for item in existing
+                if item.get("participant_id") and (item.get('platform') != 'cdx' or item.get('pane'))}
     found = []
     for pane in panes():
         role = str(pane.get("role", "")).lower()

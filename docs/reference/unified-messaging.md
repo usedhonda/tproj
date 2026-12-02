@@ -1682,3 +1682,24 @@ normal discovery; it does not re-present an uncertain delivery.
 Preflight evidence is not a cross-process transaction: an actor changed during
 the preflight window is still rejected by authoritative native reservation and
 begin-present checks before presentation.
+
+### Concurrent terminal and managed-server surfaces
+
+For live Cdx endpoints on the same owner host and participant, a terminal and
+a managed app-server are the same message party only when both carry identical
+owner-attested native kind and ID. This permits exact-message reads and replies
+without retiring a live process or rewriting the saved recipient. Different
+native IDs, hosts, participants, and two independent terminal surfaces do not
+gain this equivalence. Explicit recipient preferences retain priority. Without
+a preference, one fresh terminal plus only attested same-native server surfaces
+uses that terminal for new presentation; ambiguous conversations remain rejected.
+A server registry record must not hide the live terminal from discovery.
+
+The owner Host remembers the tmux server PID, process start time and socket path
+from successful pane discovery. If that socket disappears while the same
+UID-owned tmux process remains alive, it may request tmux's documented SIGUSR1
+socket recreation, at most once per ten seconds. It never starts another server,
+changes sessions or signals an unknown/reused PID. Missing or unsafe parent
+directories and existing socket paths are not modified. A Host with no prior
+observation cannot infer a server to signal. Discovery failure and restoration
+are logged as state transitions, not silently treated as proof agents stopped.

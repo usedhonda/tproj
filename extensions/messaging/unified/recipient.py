@@ -113,6 +113,18 @@ def _selected_endpoint(h, host, key):
 def new_message_recipient(h, participant):
     pref = h._row('SELECT * FROM recipient_preferences WHERE participant_id=?', (participant['participant_id'],))
     if not pref or pref['candidate'] is None:
+        # One native chat may have a terminal receiver and a managed server
+        # caller. Only the terminal can present; this is not a choice between
+        # conversations and never overrides an explicit consumer preference.
+        endpoints = h.db.execute('SELECT * FROM endpoints WHERE participant_id=? AND retired=0',
+                                 (participant['participant_id'],)).fetchall()
+        terminals = [e for e in endpoints if e['platform'] == 'cdx' and e['pane']]
+        if (len(endpoints) > 1 and len(terminals) == 1
+                and all(e['endpoint_id'] == terminals[0]['endpoint_id']
+                        or h._same_native_party(e, terminals[0]['endpoint_id']) for e in endpoints)):
+            target = terminals[0]
+            if h._now() - target['last_heartbeat'] <= 30:
+                return target
         return h._endpoint_for_send(participant)
     return _selected_endpoint(h, participant['host_id'], pref['candidate'])
 

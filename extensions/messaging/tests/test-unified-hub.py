@@ -200,6 +200,28 @@ class HubTest(unittest.TestCase):
                 self.h.dispatch(dict(req, endpoint_ids=invalid))
         self.assertEqual(self.h.db.total_changes, before)
 
+    def test_live_tui_and_server_same_native_can_reply_without_route_change(self):
+        self.h.db.execute("UPDATE endpoints SET platform='cdx' WHERE endpoint_id='eb'")
+        self.attest('b', 'eb')
+        self.send()
+        self.reg('b', 'tb', 'server', 'p:cdx', 3)
+        self.h.db.execute("UPDATE endpoints SET platform='cdx',pane=NULL WHERE endpoint_id='server'")
+        self.attest('b', 'server')
+        current = self.h._row("SELECT * FROM endpoints WHERE endpoint_id='server'")
+        self.assertTrue(self.h._same_native_party(current, 'eb'))
+        participant = self.h._row("SELECT * FROM participants WHERE participant_id='p:cdx'")
+        self.assertEqual(self.h._new_message_recipient(participant)['endpoint_id'], 'eb')
+        queried = self.h.dispatch(dict(op='query', host_id='b', host_token='tb', endpoint_id='server', message_id='m1'))
+        self.assertTrue(queried['reader_is_recipient'])
+        self.h.submit(dict(host_id='b', host_token='tb', message=dict(message_id='reply', sender_endpoint='server', in_reply_to='m1', body='reply')))
+        self.assertEqual(self.h._reply_endpoint('eb')['endpoint_id'], 'eb')
+        self.h.db.execute("UPDATE endpoint_native SET native_id='other-chat' WHERE endpoint_id='server'")
+        self.assertFalse(self.h._same_native_party(current, 'eb'))
+        with self.assertRaises(HubError):
+            self.h._new_message_recipient(participant)
+        with self.assertRaises(HubError):
+            self.h.dispatch(dict(op='query', host_id='b', host_token='tb', endpoint_id='server', message_id='m1'))
+
     def test_same_native_rotation_preserves_exact_query_and_reply(self):
         self.h.db.execute("UPDATE endpoints SET platform='cdx' WHERE endpoint_id='eb'")
         self.attest('b', 'eb')

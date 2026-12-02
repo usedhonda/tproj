@@ -315,6 +315,18 @@ class Hub:
         old = self._row("SELECT * FROM endpoints WHERE endpoint_id=?", (historical_id,))
         if not old:
             return False
+        # A TUI and its managed app-server can expose the same native chat
+        # concurrently. Party identity does not select a delivery surface.
+        if (not old['retired'] and not current['retired']
+                and old['platform'] == current['platform'] == 'cdx'
+                and old['host_id'] == current['host_id']
+                and old['participant_id'] == current['participant_id']
+                and bool(old['pane']) != bool(current['pane'])):
+            markers = self.db.execute(
+                'SELECT native_kind,native_id FROM endpoint_native WHERE endpoint_id IN (?,?)',
+                (old['endpoint_id'], current['endpoint_id'])).fetchall()
+            if len(markers) == 2 and tuple(markers[0]) == tuple(markers[1]):
+                return True
         successor = self._native_successor(old)
         return bool(successor and successor['endpoint_id'] == current['endpoint_id'])
 

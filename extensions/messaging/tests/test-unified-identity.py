@@ -1,6 +1,9 @@
 import importlib.util
 import json
 import os
+import subprocess
+import shutil
+import time
 import sqlite3
 from pathlib import Path
 import tempfile
@@ -11,6 +14,34 @@ SOURCE = Path(__file__).resolve().parents[1] / "unified" / "identity.py"
 spec = importlib.util.spec_from_file_location("unified_identity", SOURCE)
 identity = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(identity)
+
+
+class TmuxSocketRecoveryTest(unittest.TestCase):
+    @unittest.skipUnless(shutil.which('tmux'), 'tmux required')
+    def test_unlinked_socket_restores_same_live_server_and_rejects_pid_reuse(self):
+        with tempfile.TemporaryDirectory() as raw:
+            env = dict(os.environ, TMUX_TMPDIR=raw)
+            env.pop('TMUX', None)
+            with patch.dict(os.environ, env, clear=True), patch.object(identity, '_TMUX_SERVER', None), patch.object(identity, '_TMUX_RECOVERY_AT', 0):
+                subprocess.run(['tmux', '-f', '/dev/null', 'new-session', '-d', '-s', 'recovery-test', 'sleep 60'], check=True)
+                try:
+                    rows = identity._tmux_rows()
+                    before = (identity._TMUX_SERVER, rows[0]['pane_pid'])
+                    socket_path = Path(before[0][2])
+                    socket_path.unlink()
+                    live = identity._process_info(before[0][0])
+                    with patch.object(identity, '_process_info', return_value=dict(live, pid_start='reused')), patch.object(identity.os, 'kill') as kill:
+                        self.assertFalse(identity._recover_tmux_socket())
+                        kill.assert_not_called()
+                    self.assertTrue(identity._recover_tmux_socket())
+                    deadline = time.monotonic() + 2
+                    while not socket_path.exists() and time.monotonic() < deadline:
+                        time.sleep(.01)
+                    self.assertTrue(socket_path.exists())
+                    after = identity._tmux_rows()
+                    self.assertEqual((identity._TMUX_SERVER, after[0]['pane_pid']), before)
+                finally:
+                    subprocess.run(['tmux', 'kill-server'], capture_output=True)
 
 
 class UnifiedIdentityTest(unittest.TestCase):
@@ -383,6 +414,15 @@ class UnifiedIdentityTest(unittest.TestCase):
             conn.execute("INSERT INTO local_thread_catalog VALUES(?,?,?,?,?)",
                          ("remote", thread, str(self.project), "cli", 1.0))
         self.assertEqual(identity.native_thread_metadata(thread, db, Path(self.tmp.name) / "sessions"), [])
+
+    def test_managed_server_does_not_hide_live_terminal_receiver(self):
+        pane = {"role": "codex-p1", "pane_pid": "10", "alias": "demo",
+                "current_path": str(self.project), "session": "sess", "pane": "%1"}
+        server = {'participant_id':'p:cdx', 'platform':'cdx', 'pane':None}
+        inspect = lambda pid: dict(ppid=1, pid_start=77, uid=os.getuid(), command='codex')
+        found = identity.discover_tmux_endpoints('host-a', self.projects, [server],
+            panes=lambda: [pane], descendants=lambda pid: [], inspect_process=inspect)
+        self.assertEqual([e['pane'] for e in found], ['%1'])
 
     def test_tmux_direct_agent_root_survives_expired_registry(self):
         pane = {"role": "claude-p1", "pane_pid": "10", "alias": "demo",
