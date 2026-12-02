@@ -45,6 +45,16 @@ class TerminalFreshness(unittest.TestCase):
                 result = self.run_guard("", "", capture)
                 self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
 
+    def test_dim_suffix_cannot_mask_undimmed_draft(self):
+        for text, expected in (
+            ('git commit\x1b[2m --help', 1),
+            ('\x1b[2;3mTry "edit file"', 0),
+            ('\x1b[2mTry edit\x1b[22mactual input', 1),
+        ):
+            with self.subTest(text=text):
+                result = self.run_guard("", "", '❯ ' + text + '\x1b[0m\n')
+                self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
+
     def test_fresh_typing_still_denies(self):
         result = self.run_guard("typing", int(time.time()), "❯ \n")
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)

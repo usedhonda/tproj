@@ -89,12 +89,36 @@ raw_prompt_has_dim() {
   after_plain=$(printf '%s' "$after_prompt" | strip_ansi | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//')
   [[ -z "$after_plain" ]] && return 1
 
-  local esc=$'\x1b'
-  # SGR dim: ESC[2m or ESC[0;2m (not ESC[12m, ESC[22m)
-  printf '%s' "$after_prompt" | grep -qE "${esc}\[(0;)?2m|${esc}\[;2m" && return 0
-  # Bright black (SGR 90)
-  printf '%s' "$after_prompt" | grep -qE "${esc}\[90m" && return 0
-  return 1
+  local esc=$'\x1b' sgr visible codes code dim=0 gray=0
+  sgr="^${esc}\[([0-9;]*)m"
+  # tmux capture retains SGR between parts of a line. Every visible part
+  # must be styled as a suggestion, including text before a dim suffix.
+  while [[ -n "$after_prompt" ]]; do
+    visible=${after_prompt%%"$esc"*}
+    if [[ "$visible" =~ [^[:space:]] ]] && (( !dim && !gray )); then
+      return 1
+    fi
+    after_prompt=${after_prompt#"$visible"}
+    [[ -z "$after_prompt" ]] && return 0
+    [[ "$after_prompt" =~ $sgr ]] || return 1
+    codes=${BASH_REMATCH[1]}
+    after_prompt=${after_prompt#"${BASH_REMATCH[0]}"}
+    while :; do
+      code=${codes%%;*}
+      case "$code" in
+        ''|0) dim=0; gray=0 ;;
+        2) dim=1 ;;
+        22) dim=0 ;;
+        90) gray=1 ;;
+        3[0-79]|9[1-7]) gray=0 ;;
+        # Extended colors have parameters that are not SGR commands.
+        38|48|58) return 1 ;;
+      esac
+      [[ "$codes" == *';'* ]] || break
+      codes=${codes#*;}
+    done
+  done
+  return 0
 }
 
 parse_prompt_snapshot() {

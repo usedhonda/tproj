@@ -1714,6 +1714,10 @@ are logged as state transitions, not silently treated as proof agents stopped.
 
 ### Recovery acceptance follows the interrupted business message
 
+The terminal guard treats dim text as a suggestion only if every visible
+segment of the prompt is dim or gray. A dim completion after undimmed input
+does not clear the draft fence.
+
 A transport probe and an interrupted business request are separate evidence.
 After recovery, an authorized request stopped before send/ID creation resumes
 as its first send. A saved submission keeps its ID and immutable content; an
