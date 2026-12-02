@@ -148,3 +148,23 @@ retires owned raw-build/bundle variants by executable path, including processes
 with arguments, and records the retained PID. Build intermediates are not alternate
 user launch targets. Do not open an old app by display name to verify a new build;
 select the canonical bundle explicitly. Preserve the tmux workspace and agent processes.
+
+### Unified messaging runtime publication
+
+Publish the complete reviewed unified runtime through
+`python3 extensions/messaging/unified/install.py` and verify its `--check`
+on each affected host. Do not finish a release with isolated function/file
+patches mixed into a different installed cohort. A temporary hotfix must be
+followed by a coherent bundle publication before release closure. Keep a private
+code backup, retain configuration/credentials and durable journals, then reload
+only the affected Host/Hub through their normal owner-service lifecycle. A
+code-only installer success does not prove the services loaded the new files:
+record the new process instances and verify an authenticated existing-message
+operation after activation.
+
+The acceptance packet names both a diagnostic probe and the interrupted business
+request when one exists. If the business request was never submitted, resume
+its already-authorized first send; otherwise retain its saved submission ID.
+Verify the intended recipient's actual response and the sender's content read
+before describing the interrupted communication as restored. Do not promote
+presentation, an empty pending list, or a probe reply into business completion.

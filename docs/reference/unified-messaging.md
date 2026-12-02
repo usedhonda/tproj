@@ -1693,6 +1693,8 @@ native IDs, hosts, participants, and two independent terminal surfaces do not
 gain this equivalence. Explicit recipient preferences retain priority. Without
 a preference, one fresh terminal plus only attested same-native server surfaces
 uses that terminal for new presentation; ambiguous conversations remain rejected.
+If that verified terminal is stale, reject the new send rather than pinning it
+to a nonterminal server that cannot present it.
 A server registry record must not hide the live terminal from discovery.
 
 The owner Host remembers the tmux server PID, process start time and socket path
@@ -1703,3 +1705,13 @@ changes sessions or signals an unknown/reused PID. Missing or unsafe parent
 directories and existing socket paths are not modified. A Host with no prior
 observation cannot infer a server to signal. Discovery failure and restoration
 are logged as state transitions, not silently treated as proof agents stopped.
+
+### Recovery acceptance follows the interrupted business message
+
+A transport probe and an interrupted business request are separate evidence.
+After recovery, an authorized request stopped before send/ID creation resumes
+as its first send. A saved submission keeps its ID and immutable content; an
+unknown result is reconciled before a justified retry. An empty `pending` view
+means only that no unpresented messages were found in the checked outbox, never
+that recipients read, replied or finished the requested work. Completion must
+name the actual business request and its recipient evidence, not a probe.

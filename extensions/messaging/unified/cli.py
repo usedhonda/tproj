@@ -144,7 +144,7 @@ def _age(seconds: int) -> str:
 def format_pending(result: dict) -> str:
     groups = result.get("groups", [])
     if not groups:
-        return "nothing pending: every message you sent in the last 7 days has reached a final state"
+        return "No unpresented messages found in the checked outbox. This does not confirm reading, a reply, or business completion."
     lines = [f"{result.get('total', 0)} sent message(s) not presented yet (oldest first):"]
     for group in groups:
         states = ", ".join(f"{name}={count}" for name, count in sorted(group["states"].items()))

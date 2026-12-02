@@ -34,6 +34,11 @@ class CliTest(unittest.TestCase):
             self.assertEqual(rpc.call_args.args[1],first)
             self.assertEqual(set(cli.read_spool(Path(tmp)/'spool.json')),{'choose','read'})
 
+    def test_empty_pending_does_not_claim_business_complete(self):
+        text = cli.format_pending({'groups': [], 'total': 0})
+        self.assertIn('does not confirm reading, a reply, or business completion', text)
+        self.assertNotIn('reached a final state', text)
+
     def test_pending_explains_acceptance_and_no_ack_without_reroute(self):
         text = cli.format_pending({
             "total": 1,

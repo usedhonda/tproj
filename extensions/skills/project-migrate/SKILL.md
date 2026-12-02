@@ -48,6 +48,10 @@ unless explicitly requested.
 - Compare Git HEAD and content of tracked, dirty, and new development files.
   Preserve private state separately; a root-worktree comparison does not certify
   every ignored data file or database consistency.
+- Publish MSG as the complete canonical unified runtime bundle, verify the
+  code-only installer's check on each affected host, and reload affected owner
+  services when required. Do not leave function-level hotfixes mixed with an
+  older installed cohort. Preserve code rollback and durable runtime state.
 - Initialize each required MCP and list its tools. Make one representative
   read-only application call. Health or tool enumeration alone is insufficient.
 - Save a migration note on both hosts with verified layers, unresolved items,
@@ -119,6 +123,9 @@ unless explicitly requested.
 Report separately: files preserved; workspace/catalog switched; agents running;
 MCP/application checks; authentication; MSG actual round trips; single-worker
 handover; artwork references and visible verification. Label pending layers.
+After a repair, resume the interrupted authorized business communication: an
+unsent request gets its first send; an existing submission retains its ID. A
+probe reply alone does not close that communication.
 Do not say migration is complete while MSG still routes to the old host or a
 required login/worker cutover remains pending. Keep the source until its cleanup
 is explicitly authorized. Commit only migration-tooling changes belonging to

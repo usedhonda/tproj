@@ -125,6 +125,7 @@ def new_message_recipient(h, participant):
             target = terminals[0]
             if h._now() - target['last_heartbeat'] <= 30:
                 return target
+            raise HubError('endpoint_unavailable', 'same-native terminal receiver is unavailable')
         return h._endpoint_for_send(participant)
     return _selected_endpoint(h, participant['host_id'], pref['candidate'])
 
