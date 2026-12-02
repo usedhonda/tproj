@@ -489,7 +489,9 @@ class Hub:
                     raise HubError('maintenance', 'ordinary new messages are paused')
                 endpoint = self._new_message_recipient(party)
                 row.update(available=True, state='ready')
-                if endpoint['platform'] == 'cdx' and not endpoint['pane']:
+                if endpoint['retired'] or self._now() - endpoint['last_heartbeat'] > 30:
+                    row['presentation'] = 'waiting_for_conversation_consumer'
+                elif endpoint['platform'] == 'cdx' and not endpoint['pane']:
                     row['presentation'] = 'native_consumer_required'
             except HubError as exc:
                 known = {'unknown_target', 'no_recipient', 'ambiguous_target',
@@ -1290,7 +1292,7 @@ class Hub:
         elif state == 'uncertain':
             status, reason = 'action_required', 'presentation_outcome_unknown'
         elif state in ('accepted', 'queued', 'adapter_received') and endpoint and endpoint['platform'] == 'cdx' and (
-                (not endpoint['pane'] or endpoint['retired']) and
+                (not endpoint['pane'] or endpoint['retired'] or now - endpoint['last_heartbeat'] > 30) and
                 self._row('SELECT 1 FROM endpoint_native WHERE endpoint_id=?', (actor_id,))):
             status, reason = 'waiting', 'waiting_for_conversation_consumer'
         elif not endpoint or endpoint['retired']:

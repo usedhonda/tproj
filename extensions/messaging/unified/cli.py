@@ -244,10 +244,13 @@ def main(argv: list[str] | None = None) -> int:
             if not args.json:
                 print('ADDRESS | TYPE | PROJECT | HARNESS | MODEL | STATE')
                 for row in result['participants']:
+                    state = row['state']
+                    if row.get('presentation') == 'waiting_for_conversation_consumer':
+                        state += ' (waiting for recipient)'
                     fields = [row['address'], row.get('entity_type', row.get('kind', '?')),
                               row.get('project') or '-', row.get('harness') or '?',
                               (row.get('model') or 'unknown') +
-                              (' (last observed)' if row.get('model') and not row.get('model_current') else ''), row['state']]
+                              (' (last observed)' if row.get('model') and not row.get('model_current') else ''), state]
                     print(' | '.join(fields))
                     if row.get('description'): print('  ' + row['description'])
                 if result.get('complete') is False:

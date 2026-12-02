@@ -115,6 +115,18 @@ class RecipientRecoveryTest(unittest.TestCase):
             self.h.dispatch(dict(op='claim', host_id='b', host_token='b-token', endpoint_id='app'))
         self.assertEqual([m['message_id'] for m in self.h.dispatch(dict(actor, op='claim'))['messages']], ['after-restart'])
 
+    def test_selected_mailbox_accepts_with_no_live_surface(self):
+        self.call('recipient_select', target='project.cdx', candidate=self.candidate, expected_revision=0)
+        for endpoint in ('tui', 'app'):
+            self.call('endpoint_retire', endpoint_id=endpoint, preserve_mailbox=True)
+        self.assertEqual(self.send('while-absent')['state'], 'queued')
+        self.register('resumed', 'b', 'p:cdx', '%3')
+        self.attest('resumed', OTHER)
+        actor = dict(host_id='b', host_token='b-token', endpoint_id='resumed')
+        claimed, = self.h.dispatch(dict(actor, op='claim', terminal_follow=True))['messages']
+        self.assertEqual(claimed['recipient_endpoint'], 'tui')
+        self.assertEqual(claimed['delivery_actor']['route'], 'terminal')
+
     def test_restart_never_follows_other_native_or_ambiguous_or_stale_writer(self):
         self.call('recipient_select', target='project.cdx', candidate=self.candidate, expected_revision=0)
         self.h.dispatch(dict(op='endpoint_retire', host_id='b', host_token='b-token', endpoint_id='tui'))

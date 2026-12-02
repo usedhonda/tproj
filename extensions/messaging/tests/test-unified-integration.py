@@ -81,12 +81,14 @@ class Integration(unittest.TestCase):
             self.addCleanup(host.db.close)
             call = lambda op, **kw: hub.dispatch(dict(kw, op=op, host_id='h', host_token='token'))
             host.hub = call
+            outbound = dict(submission_id='outbound', target='project.cc', body='same envelope')
             hub.directory_import(dict(admin_token='admin', projects=[
                 dict(project_id='p', alias='project', host_id='h', path=tmp)]))
             for eid, role in (('sender', 'cc'), ('old', 'cdx'), ('resumed', 'cdx')):
                 if eid == 'resumed':
                     call('submit', message=dict(message_id='m', sender_endpoint='sender',
                                                target='cdx', body='immutable body'))
+                    host.submit({'endpoint_id': 'old', 'platform': 'cdx'}, outbound)
                     call('endpoint_retire', endpoint_id='old', preserve_mailbox=True)
                 call('endpoint_register', endpoint_id=eid, participant_id='p:'+role,
                      session=eid, pane='%1', pid=10, pid_start=1, runtime_id=eid, platform=role)
@@ -122,6 +124,8 @@ class Integration(unittest.TestCase):
                 host._deliver_endpoint(ep)
                 self.assertEqual(len(captured), 1)
             self.assertEqual(hub._row("SELECT recipient_endpoint FROM messages WHERE message_id='m'")[0], 'old')
+            self.assertTrue(host.submit(ep, outbound)['duplicate'])
+            self.assertEqual(hub._row("SELECT sender_endpoint FROM messages WHERE message_id='outbound'")[0], 'old')
 
     def test_relative_status_uses_authenticated_project(self):
         with tempfile.TemporaryDirectory() as tmp:

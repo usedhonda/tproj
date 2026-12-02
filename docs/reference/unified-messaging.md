@@ -1695,8 +1695,10 @@ native IDs, hosts, participants, and two independent terminal surfaces do not
 gain this equivalence. Explicit recipient preferences retain priority. Without
 a preference, one fresh terminal plus only attested same-native server surfaces
 uses that terminal for new presentation; ambiguous conversations remain rejected.
-If that verified terminal is stale, reject the new send rather than pinning it
-to a nonterminal server that cannot present it.
+If only the surface is stale, an already determined native mailbox can accept
+new messages while presentation waits. An explicit selected attestation can
+also anchor the mailbox while all its surfaces are absent. A different active
+conversation is never evidence that a waiting original should move.
 A server registry record must not hide the live terminal from discovery or
 block its independent attestation. Only an absent previous endpoint of the
 same surface type can defer attestation for the existing handoff procedure.

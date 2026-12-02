@@ -212,8 +212,11 @@ class HubTest(unittest.TestCase):
         participant = self.h._row("SELECT * FROM participants WHERE participant_id='p:cdx'")
         self.assertEqual(self.h._new_message_recipient(participant)['endpoint_id'], 'eb')
         self.h.db.execute("UPDATE endpoints SET last_heartbeat=? WHERE endpoint_id='eb'", (self.h._now()-31,))
-        with self.assertRaisesRegex(HubError, 'terminal receiver is unavailable'):
-            self.h._new_message_recipient(participant)
+        self.send('wait-for-terminal')
+        waiting = self.h.dispatch(dict(op='query', host_id='b', host_token='tb',
+                                      endpoint_id='server', message_id='wait-for-terminal'))
+        self.assertEqual(waiting['recipient_endpoint'], 'eb')
+        self.assertEqual(waiting['delivery_summary']['reason'], 'waiting_for_conversation_consumer')
         self.h.db.execute("UPDATE endpoints SET last_heartbeat=? WHERE endpoint_id='eb'", (self.h._now(),))
         queried = self.h.dispatch(dict(op='query', host_id='b', host_token='tb', endpoint_id='server', message_id='m1'))
         self.assertTrue(queried['reader_is_recipient'])

@@ -63,7 +63,9 @@ an earlier message was presented or answered.
 Native CLI callers use `tproj-msg reconcile SUBMISSION_ID` to check the
 local journal and matching Hub record. A caller in an authenticated successor
 can inspect that outcome. The ordinary `--retry` keeps the saved ID and
-payload and still requires the original sender binding for dispatch.
+payload. A verified successor gets the existing receipt after a matching Hub
+commit. With only a historical journal entry and an unconfirmed outcome,
+dispatch still requires the original sender binding.
 
 ## Packaging and operational recovery
 

@@ -122,12 +122,27 @@ def new_message_recipient(h, participant):
         if (len(endpoints) > 1 and len(terminals) == 1
                 and all(e['endpoint_id'] == terminals[0]['endpoint_id']
                         or h._same_native_party(e, terminals[0]['endpoint_id']) for e in endpoints)):
-            target = terminals[0]
-            if h._now() - target['last_heartbeat'] <= 30:
-                return target
-            raise HubError('endpoint_unavailable', 'same-native terminal receiver is unavailable')
+            return terminals[0]  # A stale surface does not erase this exact mailbox.
+        if len(endpoints) == 1 and endpoints[0]['platform'] == 'cdx' and _marker(h, endpoints[0]):
+            return endpoints[0]
         return h._endpoint_for_send(participant)
-    return _selected_endpoint(h, participant['host_id'], pref['candidate'])
+    try:
+        return _selected_endpoint(h, participant['host_id'], pref['candidate'])
+    except HubError as exc:
+        if exc.code not in ('stale_session', 'endpoint_unavailable', 'no_recipient'):
+            raise
+        candidate = h._row('SELECT * FROM recipient_candidates WHERE candidate=?', (pref['candidate'],))
+        old = h._row('SELECT * FROM endpoints WHERE endpoint_id=?', (candidate['endpoint_id'],)) if candidate else None
+        marker = _marker(h, old) if old else None
+        if (not marker or old['incarnation'] != candidate['incarnation']
+                or old['host_id'] != participant['host_id'] or old['participant_id'] != participant['participant_id']
+                or any(marker[k] != candidate[k] for k in ('native_kind', 'native_id'))):
+            raise
+        active = h.db.execute('SELECT * FROM endpoints WHERE participant_id=? AND retired=0',
+                              (participant['participant_id'],)).fetchall()
+        if any(row['endpoint_id'] != old['endpoint_id'] and not h._matching_native(row, old) for row in active):
+            raise
+        return old  # Explicitly selected native, temporarily without a presentation surface.
 
 
 def presentation_allowed(h, ep):

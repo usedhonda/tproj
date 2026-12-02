@@ -176,6 +176,9 @@ class Host:
                 or (self.config.get('native_queue_enabled') is True)
                 != (self.config.get('native_consumer_enabled') is True)):
             return
+        rows = self.hub('diagnostic_identity', endpoint_ids=[ep['endpoint_id']]).get('endpoint_native', [])
+        if any(row['endpoint_id'] == ep['endpoint_id'] for row in rows):
+            return  # Immutable for this registered process; only prove new endpoints.
         ids = {ep[k] for k in ('thread_id', 'session_id') if ep.get(k)}
         if not ids:
             from identity import observe_tui_native
@@ -185,12 +188,7 @@ class Host:
         nid = next(iter(ids))
         if not isinstance(nid, str) or not re.fullmatch(r'[0-9a-fA-F-]{36}', nid):
             return
-        rows = self.hub('diagnostic_identity', endpoint_ids=[ep['endpoint_id']]).get('endpoint_native', [])
-        markers = [row for row in rows if row.get('endpoint_id') == ep['endpoint_id']]
-        if len(markers) > 1 or (markers and markers[0].get('native_id') != nid):
-            raise HubError('identity_rejected', 'discovered native differs from immutable attestation')
-        kind = (markers[0]['native_kind'] if markers else
-                'session_id' if ep.get('session_id') and not ep.get('thread_id') else 'thread_id')
+        kind = 'session_id' if ep.get('session_id') and not ep.get('thread_id') else 'thread_id'
         native = dict(endpoint_id=ep['endpoint_id'], native_kind=kind, native_id=nid)
         from native_consumer import _native_path
         _native_path(ep, native)
@@ -201,8 +199,7 @@ class Host:
                 or str(process['pid_start']) != str(ep.get('pid_start'))
                 or not any(token in str(process.get('command', '')).lower() for token in ('codex', 'openai'))):
             raise HubError('identity_rejected', 'discovered process incarnation changed')
-        if not markers:
-            self.hub('native_attest', **native, observed_header=True)
+        self.hub('native_attest', **native, observed_header=True)
 
     def _handoff_dead_native(self, old, discovered, proof):
         """Owner-service-only continuity; True means do not legacy-retire old.
@@ -704,8 +701,14 @@ class Host:
                 self.db.commit()
                 return fenced
             old = self.db.execute('SELECT * FROM submissions WHERE message_id=?', (mid,)).fetchone()
-            if old and (old['envelope'] != serialized or old['endpoint_id'] != ep['endpoint_id']):
-                raise HubError('id_conflict', 'submission ID has different payload or sender')
+            prior_actor = False
+            if old:
+                prior_actor = old['endpoint_id'] != ep['endpoint_id']
+                saved = dict(envelope, sender_endpoint=old['endpoint_id']) if prior_actor else envelope
+                if (old['envelope'] != json.dumps(saved, sort_keys=True, ensure_ascii=False)
+                        or (prior_actor and (ep.get('platform') != 'cdx' or ep.get('service_id') or trusted_origin))):
+                    raise HubError('id_conflict', 'submission ID has different payload or sender')
+                envelope = saved
             self.db.execute('INSERT OR IGNORE INTO submissions VALUES(?,?,?)', (mid, ep['endpoint_id'], serialized))
             self.db.commit()
         except HubError:
@@ -716,6 +719,11 @@ class Host:
             classified = resource_error(exc, 'local_persistence')
             raise classified or HubError('unavailable', 'host journal unavailable') from None
         try:
+            if prior_actor:
+                status = self.hub('submission_status', endpoint_id=ep['endpoint_id'], message=envelope)
+                if status.get('found'):
+                    return dict(status['receipt'], duplicate=True)
+                raise HubError('reconciliation_required', 'original sender changed and Hub acceptance is unconfirmed')
             fields = {}
             if not reply and ep.get('service_id'):
                 fields['service_scope_required'] = self.service_scope_required(req)
