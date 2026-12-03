@@ -3,15 +3,22 @@
 set -euo pipefail
 
 if [[ $# -lt 2 ]]; then
-  echo "usage: tproj-remote-client shell HOST REMOTE_PATH | sync|list|cache-status HOST | status|identity|ensure|attach|reattach|stop HOST REMOTE_PATH cc|cdx | register|unregister HOST REMOTE_PATH [--alias NAME] | cache-set HOST REMOTE_PATH cc|cdx HOURS | mode-status HOST REMOTE_PATH | mode-set HOST REMOTE_PATH collab|assist|solo cc|cdx|derived" >&2
+  echo "usage: tproj-remote-client shell HOST REMOTE_PATH | sync|list|cache-status HOST | status|identity|ensure|attach|stop HOST REMOTE_PATH cc|cdx | reattach HOST REMOTE_PATH cc|cdx [--socket NAME] | register|unregister HOST REMOTE_PATH [--alias NAME] | cache-set HOST REMOTE_PATH cc|cdx HOURS | mode-status HOST REMOTE_PATH | mode-set HOST REMOTE_PATH collab|assist|solo cc|cdx|derived" >&2
   exit 2
 fi
 
-action="$1" host="$2" remote_path="${3:-}" role="${4:-}" alias="" hours="${5:-}"
+action="$1" host="$2" remote_path="${3:-}" role="${4:-}" alias="" hours="${5:-}" socket=""
 case "$action" in
   sync|list|cache-status) [[ $# -eq 2 ]] || exit 2 ;;
   shell) [[ $# -eq 3 ]] || exit 2 ;;
-  status|identity|ensure|attach|reattach|stop) [[ $# -eq 4 ]] || exit 2; case "$role" in cc|cdx) ;; *) echo "invalid role: $role" >&2; exit 2 ;; esac ;;
+  status|identity|ensure|attach|reattach|stop)
+    if [[ "$action" == reattach && $# -eq 6 && "$5" == --socket ]]; then
+      [[ "$6" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || { echo "invalid remote tmux socket name" >&2; exit 2; }
+      socket="$6"
+    else
+      [[ $# -eq 4 ]] || exit 2
+    fi
+    case "$role" in cc|cdx) ;; *) echo "invalid role: $role" >&2; exit 2 ;; esac ;;
   register)
     if [[ $# -eq 5 && "$4" == --alias ]]; then alias="$5"
     elif [[ $# -eq 3 || ($# -eq 4 && ( "$role" == cc || "$role" == cdx )) ]]; then :
@@ -49,6 +56,8 @@ if [[ "$action" == ensure || "$action" == attach || "$action" == register ]]; th
   sync_peer_ledger || exit 1
 fi
 
+remote_host_helper='$HOME/bin/tproj-remote-host'
+if [[ -n "$socket" ]]; then remote_host_helper="TPROJ_TMUX_SOCKET=$socket $remote_host_helper"; fi
 if [[ "$action" == shell ]]; then
   printf -v path_arg '%q' "$remote_path"
   remote_command="cd $path_arg && exec \"\$SHELL\" -l"
@@ -65,7 +74,7 @@ elif [[ "$action" == mode-set ]]; then
 elif [[ "$action" == cache-status || "$action" == cache-set ]]; then
   remote_command="\$HOME/bin/tproj-remote-cache ${action#cache-}"
 else
-  remote_command="\$HOME/bin/tproj-remote-host $action"
+  remote_command="$remote_host_helper $action"
 fi
 if [[ "$action" != list && "$action" != cache-status && "$action" != mode-status && "$action" != mode-set && "$action" != shell ]]; then
   printf -v path_arg '%q' "$remote_path"
@@ -289,7 +298,7 @@ finally:
 # A normal terminal-view exit is not evidence that its agent was destroyed.
 # Read state once for an actionable summary; never turn this into startup/replay.
 if saved is not None and (pending_signal is None or pending_signal == -1) and "tproj-remote-host " in sys.argv[2]:
-    remote_status = "$HOME/bin/tproj-remote-host status --path " + shlex.quote(sys.argv[4]) + " --role " + shlex.quote(sys.argv[5])
+    remote_status = sys.argv[6] + " status --path " + shlex.quote(sys.argv[4]) + " --role " + shlex.quote(sys.argv[5])
     try:
         observed = subprocess.run(["ssh", "-o", "BatchMode=yes", *ssh_options,
                                    "-T", "--", sys.argv[1], remote_status],
@@ -304,7 +313,7 @@ if saved is not None and (pending_signal is None or pending_signal == -1) and "t
     else:
         print("tproj: remote view closed; server state unavailable. No agent was restarted.", file=sys.stderr)
 sys.exit(status)
-' "$host" "$remote_command" "$transport" "$remote_path" "$role"
+' "$host" "$remote_command" "$transport" "$remote_path" "$role" "$remote_host_helper"
 else
   exec ssh -o BatchMode=yes -o ConnectTimeout=5 -T -- "$host" "$remote_command"
 fi

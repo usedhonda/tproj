@@ -29,6 +29,7 @@ with tempfile.TemporaryDirectory() as root:
 import os, select, signal, sys, termios, time, tty
 from pathlib import Path
 if "-T" in sys.argv and "status --path" in " ".join(sys.argv) and Path(os.environ["SSH_STATE"]).name != "no-tty-state":
+    Path(os.environ["SSH_STATE"]).with_suffix(".status").write_text(sys.argv[-1])
     print(os.environ.get("SSH_REMOTE_STATE", "running") + "|fixture|-", flush=True)
     sys.exit(0)
 state = Path(os.environ["SSH_STATE"])
@@ -77,13 +78,14 @@ queued = bool(select.select([0], [], [], 0)[0])
 print("RESULT=" + json.dumps([status, before == after, queued]), flush=True)
 '''
 
-    def check_pty(exit_status, interrupt=None, role="cc", cancel_wait=False, refresh=None, second_outage=False, retry_status=0, remote_state="running"):
+    def check_pty(exit_status, interrupt=None, role="cc", cancel_wait=False, refresh=None, second_outage=False, retry_status=0, remote_state="running", socket=None):
         master, slave = pty.openpty()
         def setup():
             os.setsid()
             fcntl.ioctl(0, termios.TIOCSCTTY, 0)
         state = root / "ssh-state"
         state.unlink(missing_ok=True)
+        state.with_suffix(".status").unlink(missing_ok=True)
         case_env = dict(env, SSH_STATUS=str(exit_status), SSH_STATE=str(state), RETRY_STATUS=str(retry_status), SSH_REMOTE_STATE=remote_state)
         if second_outage:
             case_env["TWO_OUTAGES"] = "1"
@@ -107,7 +109,9 @@ print("RESULT=" + json.dumps([status, before == after, queued]), flush=True)
             case_env["PERSIST"] = "1"
         if interrupt or refresh:
             case_env["HOLD"] = "1"
-        process = subprocess.Popen([sys.executable, "-c", runner, case_client, "attach", "test-host", "/remote/project", role], stdin=slave, stdout=slave, stderr=slave, env=case_env, preexec_fn=setup)
+        action = "reattach" if socket else "attach"
+        socket_option = ["--socket", socket] if socket else []
+        process = subprocess.Popen([sys.executable, "-c", runner, case_client, action, "test-host", "/remote/project", role, *socket_option], stdin=slave, stdout=slave, stderr=slave, env=case_env, preexec_fn=setup)
         os.close(slave)
         output = b""
         sent = killed = connecting_input = False
@@ -154,6 +158,10 @@ print("RESULT=" + json.dumps([status, before == after, queued]), flush=True)
                 assert b"ServerAliveInterval=15" in output and b"ServerAliveCountMax=3" in output and b"ConnectTimeout=10" in output, output
             if retry_status:
                 assert b"remote attachment exited with status 17" in output, output
+            if socket:
+                prefix = "TPROJ_TMUX_SOCKET=" + socket + " $HOME/bin/tproj-remote-host "
+                assert (prefix + "reattach").encode() in output, output
+                assert state.with_suffix(".status").read_text().startswith(prefix + "status ")
             if second_outage:
                 assert state.read_text() == "3" and output.count(b"reconnecting") == 2, output
             if cancel_wait:
@@ -182,7 +190,7 @@ print("RESULT=" + json.dumps([status, before == after, queued]), flush=True)
             os.close(master)
 
     check_pty(255)
-    check_pty(255, role="cdx")
+    check_pty(255, role="cdx", socket="recovery-test")
     check_pty(255, second_outage=True)
     check_pty(255, retry_status=17)
     check_pty(255, cancel_wait=True)
@@ -200,5 +208,8 @@ print("RESULT=" + json.dumps([status, before == after, queued]), flush=True)
         assert result.returncode == status, result
         assert b"\x1b" not in result.stdout + result.stderr, result
         assert (b"-tt --" if action in ("attach", "reattach") else b"-T --") in result.stdout, result
+    for action, socket in (("reattach", "bad socket"), ("attach", "recovery-test")):
+        result = subprocess.run([client, action, "test-host", "/remote/project", "cdx", "--socket", socket], capture_output=True, env=env)
+        assert result.returncode == 2, result
 print("remote client TTY cleanup: PASS (input, queue, modes, exit 0/17, reconnect 255 cc/cdx, wait cancel, network/wake refresh, TERM/INT, no-TTY, non-attach)")
 PY

@@ -16,6 +16,13 @@ replaces its session.
 `reattach` starts the same supervisor using only an already-existing role
 session. Other client actions retain their noninteractive SSH behavior.
 
+When an operator has already verified an agent on a named tmux server,
+`tproj-remote-client reattach HOST ABS_PATH cc|cdx --socket NAME` uses that
+server for the initial view, every reconnect, and the final status check.
+The socket name is explicit and local to this invocation. It affects neither
+workspace discovery nor startup. If the named session is missing, the view
+exits without searching other servers or starting an agent.
+
 Before attachment, the supervisor snapshots the controlling terminal settings
 through `/dev/tty`. After SSH exits, including disconnect and forwarded
 `SIGHUP`, `SIGINT`, or `SIGTERM`, it disables mouse tracking and encodings,
