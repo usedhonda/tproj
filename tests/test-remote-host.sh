@@ -177,4 +177,24 @@ if run migrate --path "$TMP/legacy" 2>/dev/null; then exit 1; fi
 [[ $(tm list-panes -t "=$cc_legacy" -F '#{pane_pid}') == "$cc_pid" ]]
 [[ $(tm list-panes -t "=$cdx_legacy" -F '#{pane_pid}') == "$cdx_pid" ]]
 if tm has-session -t "=$migrated" 2>/dev/null; then exit 1; fi
+
+# A CLI exiting immediately must leave a failed pane even when the tmux
+# default remains off. A reconnect must never replay that launch.
+mkdir "$TMP/failing project"
+cat > "$TMP/bin/claude" <<'EOF'
+#!/bin/sh
+printf 'fixture launch failed\n'
+exit 17
+EOF
+failed_session=$(run ensure --fresh --path "$TMP/failing project" --role cc)
+failed_pane=$(tm list-panes -t "=$failed_session:dev" -F '#{pane_id}')
+for attempt in 1 2 3 4 5 6 7 8 9 10; do
+  [[ $(tm display-message -pt "$failed_pane" '#{pane_dead}') == 1 ]] && break
+  sleep 0.1
+done
+[[ $(run status --path "$TMP/failing project" --role cc) == stopped\|"$failed_session"\|-\|exit=17 ]]
+[[ $(run list | awk -F '|' -v p="$TMP/failing project" '$3==p {print $4}') == stopped ]]
+if run reattach --path "$TMP/failing project" --role cc >/dev/null 2>&1; then exit 1; fi
+[[ $(tm capture-pane -p -S - -t "$failed_pane") == *'fixture launch failed'* ]]
+[[ $(run stop --path "$TMP/failing project" --role cc) == stopped\|"$failed_session"\|- ]]
 printf 'PASS  remote host role sessions and live separation\n'

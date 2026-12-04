@@ -30,7 +30,8 @@ import os, select, signal, sys, termios, time, tty
 from pathlib import Path
 if "-T" in sys.argv and "status --path" in " ".join(sys.argv) and Path(os.environ["SSH_STATE"]).name != "no-tty-state":
     Path(os.environ["SSH_STATE"]).with_suffix(".status").write_text(sys.argv[-1])
-    print(os.environ.get("SSH_REMOTE_STATE", "running") + "|fixture|-", flush=True)
+    state = os.environ.get("SSH_REMOTE_STATE", "running")
+    print(state.split("|", 1)[0] + "|fixture|-" + ("|exit=17" if state == "stopped|exit=17" else ""), flush=True)
     sys.exit(0)
 state = Path(os.environ["SSH_STATE"])
 count = int(state.read_text()) if state.exists() else 0
@@ -170,7 +171,7 @@ print("RESULT=" + json.dumps([status, before == after, queued]), flush=True)
                 assert b"REPEATED_DIAGNOSTIC" not in output, output
             assert match and json.loads(match[1]) == [expected, True, False], output
             if not interrupt and not cancel_wait:
-                summary = b"ended; use Resume" if remote_state == "stopped" else b"agent is still running"
+                summary = b"ended (exit 17; output retained on the remote host); use Resume" if remote_state == "stopped|exit=17" else b"agent is still running"
                 assert summary in output, output
             for mode in (1000, 1001, 1002, 1003, 1005, 1006, 1015, 1016, 1004, 2004, 1):
                 assert f"\x1b[?{mode}l".encode() in output, (mode, output)
@@ -199,7 +200,7 @@ print("RESULT=" + json.dumps([status, before == after, queued]), flush=True)
     check_pty(0, refresh="network")
     check_pty(0, refresh="wake")
     check_pty(0)
-    check_pty(0, role="cdx", remote_state="stopped")
+    check_pty(0, role="cdx", remote_state="stopped|exit=17")
     check_pty(0, signal.SIGTERM)
     check_pty(0, signal.SIGINT)
     check_pty(0, signal.SIGHUP)

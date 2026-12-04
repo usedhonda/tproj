@@ -212,12 +212,15 @@ agent_status() {
   [[ -n "$pid" && ( "$cmd" == *"$c"* || "$cmd" == *"/$name "* || "$cmd" == *"/$name" ) ]] && printf '%s' "$pid"
 }
 start_command() {
-  local r=$1 c q npm_path sign_path update_path= launch_cmd
+  local r=$1 p=$2 c q npm_path sign_path update_path= launch_cmd
   c=$(resolve_cli "$(cli_for_role "$r")")
   [[ -n "$c" ]] || die "required CLI not found on PATH: $(cli_for_role "$r")"
   # The tmux pane shell may reset PATH after CLI resolution. Preserve the
   # launcher environment for env-based Node/Python shebangs and child tools.
   printf 'export PATH=%q; ' "$PATH"
+  # tmux can start its shell in a fallback directory if the requested cwd
+  # is unreadable in the server's context. Check from inside that context.
+  printf 'cd %q || { printf "tproj: remote workspace directory is inaccessible\\n" >&2; exit 1; }; ' "$p"
   q=$(printf '%q' "$c")
   if [[ "$fresh" == true ]]; then
     launch_cmd="exec $q"
@@ -257,15 +260,6 @@ start_command() {
     fi
   fi
   printf '%s' "$launch_cmd"
-}
-shared_pane_status() {
-  local p=$1 r=$2 s pane c pid
-  s=$(shared_session_for "$p")
-  pane=$(pane_for "$s" "$r" "$p") || return 1
-  c=$(resolve_cli "$(cli_for_role "$r")")
-  [[ -n "$c" ]] || return 1
-  pid=$(agent_status "$pane" "$c") || return 1
-  printf '%s|%s|%s' "$s" "$pane" "$pid"
 }
 read_identity() {
   local p=$1 r=$2 s pane fields
@@ -335,10 +329,10 @@ print(json.dumps({'session': session, 'pane': pane, 'alias': registry_alias, 'pr
 PY
 }
 restart_dead_pane() {
-  local pane=$1 r=$2 start
+  local pane=$1 r=$2 p=$3 start
   # No -k: a racing live process must never be terminated by startup recovery.
   if [[ "$fresh" == true || "$no_update" == true ]]; then
-    start=$(start_command "$r")
+    start=$(start_command "$r" "$p")
     tmux_run respawn-pane -t "$pane" "$start" || die "could not restart ended pane: $pane"
   else
     # tmux retains the actual argv, unlike its shell-quoted display format.
@@ -346,14 +340,52 @@ restart_dead_pane() {
     tmux_run respawn-pane -t "$pane" || die "could not restart ended pane: $pane"
   fi
 }
+create_role_pane() {
+  local s=$1 r=$2 p=$3 alias_name=$4 layout=$5 pane start
+  start=$(start_command "$r" "$p") || return 1
+  # Arm retention before executing the agent. Even an immediate shell or
+  # runtime failure must leave the role, exit status, and output inspectable.
+  if [[ "$layout" == split ]]; then
+    pane=$(tmux_run split-window -d -P -F '#{pane_id}' -t "=$s:dev" -c "$p" /bin/sleep 30) || return 1
+  else
+    pane=$(tmux_run new-session -d -P -F '#{pane_id}' -s "$s" -n dev -c "$p" /bin/sleep 30) || return 1
+  fi
+  tmux_run set-option -p -t "$pane" remain-on-exit failed || return 1
+  tag_pane "$pane" "$r" "$p" "$alias_name" || return 1
+  tmux_run respawn-pane -k -t "$pane" -c "$p" "$start"
+}
+report_role_status() {
+  local p=$1 r=$2 c=$3 s pane pid result detail=
+  s=$(shared_session_for "$p")
+  if ! pane=$(pane_for "$s" "$r" "$p"); then
+    s=$(session_for "$r" "$p")
+    pane=$(pane_for "$s" "$r" "$p") || pane=
+  fi
+  if [[ -n "$c" ]] && pid=$(agent_status "${pane:-=$s}" "$c"); then
+    printf 'running|%s|%s\n' "$s" "$pid"
+  elif [[ -n "$pane" ]]; then
+    result=$(tmux_run display-message -t "$pane" -p '#{pane_dead}|#{pane_dead_status}') || return 1
+    if [[ "${result%%|*}" == 1 ]]; then
+      result=${result#*|}
+      if [[ "$result" =~ ^[1-9][0-9]*$ ]]; then detail="|exit=$result"; fi
+      printf 'stopped|%s|-%s\n' "$s" "$detail"
+    else
+      printf 'occupied|%s|-\n' "$s"
+    fi
+  elif tmux_run has-session -t "=$s" 2>/dev/null; then
+    printf 'occupied|%s|-\n' "$s"
+  else
+    printf 'stopped|%s|-\n' "$s"
+  fi
+}
 ensure_one() {
-  local p=$1 r=$2 c_name c s pid start shared pane alias_name other legacy_other
+  local p=$1 r=$2 c_name c s pid shared pane alias_name
   validate_path "$p"; validate_role "$r"; c_name=$(cli_for_role "$r"); c=$(resolve_cli "$c_name"); [[ -n "$c" ]] || die "required CLI not found on PATH: $c_name"
   shared=$(shared_session_for "$p")
   if tmux_run has-session -t "=$shared" 2>/dev/null; then
     if pane=$(pane_for "$shared" "$r" "$p"); then
       if [[ $(tmux_run display-message -t "$pane" -p '#{pane_dead}') == 1 ]]; then
-        restart_dead_pane "$pane" "$r"
+        restart_dead_pane "$pane" "$r" "$p"
       else
         pid=$(agent_status "$pane" "$c") || true
         [[ -n "$pid" ]] || die "shared pane exists but is not running $c: $pane"
@@ -361,9 +393,7 @@ ensure_one() {
       initialize_role_metadata "$pane"
     else
       alias_name=$(catalog alias "$p") || return 1
-      start=$(start_command "$r")
-      pane=$(tmux_run split-window -d -P -F '#{pane_id}' -t "=$shared:dev" -c "$p" "$start") || die "could not split shared session: $shared"
-      tag_pane "$pane" "$r" "$p" "$alias_name"
+      create_role_pane "$shared" "$r" "$p" "$alias_name" split || die "could not start shared pane: $shared"
     fi
     printf '%s\n' "$shared"; return
   fi
@@ -371,7 +401,7 @@ ensure_one() {
   if tmux_run has-session -t "$s" 2>/dev/null; then
     pane=$(pane_for "$s" "$r" "$p") || pane=
     if [[ -n "$pane" && $(tmux_run display-message -t "$pane" -p '#{pane_dead}') == 1 ]]; then
-      restart_dead_pane "$pane" "$r"
+      restart_dead_pane "$pane" "$r" "$p"
     else
       pid=$(agent_status "$s" "$c") || true
       [[ -n "$pid" ]] || die "session exists but is not running $c: $s"
@@ -384,10 +414,7 @@ ensure_one() {
     printf '%s\n' "$s"; return
   fi
   alias_name=$(catalog alias "$p") || { catalog register "$p" ""; alias_name=$(catalog alias "$p"); }
-  start=$(start_command "$r")
-  tmux_run new-session -d -s "$s" -n dev -c "$p" "$start" || die "could not create role session: $s"
-  pane=$(tmux_run display-message -t "=$s:dev" -p '#{pane_id}')
-  tag_pane "$pane" "$r" "$p" "$alias_name"
+  create_role_pane "$s" "$r" "$p" "$alias_name" session || die "could not start role session: $s"
   tmux_run set-option -t "$s" status off
   tmux_run set-option -t "$s" mouse on
   printf '%s\n' "$s"
@@ -636,13 +663,9 @@ case "$action" in
       [[ -n "$id" ]] || continue
       row="$id|$name|$p"
       for r in cc cdx; do
-        s=$(session_for "$r" "$p")
-        if shared_pane_status "$p" "$r" >/dev/null; then state=running
-        elif tmux_run has-session -t "$s" 2>/dev/null; then
-          c=$(resolve_cli "$(cli_for_role "$r")")
-          if [[ -n "$c" ]] && [[ -n "$(agent_status "$s" "$c")" ]]; then state=running; else state=occupied; fi
-        else state=stopped; fi
-        row+="|$state"
+        c=$(resolve_cli "$(cli_for_role "$r")")
+        state=$(report_role_status "$p" "$r" "$c") || exit 1
+        row+="|${state%%|*}"
       done
       printf '%s\n' "$row"
     done <<< "$entries"
@@ -706,22 +729,20 @@ case "$action" in
     c_name=$(cli_for_role "$role"); c=$(resolve_cli "$c_name"); [[ -n "$c" ]] || die "required CLI not found on PATH: $c_name"; s=$(session_for "$role" "$project_path")
     if [[ "$action" == identity ]]; then read_identity "$project_path" "$role"
     elif [[ "$action" == status ]]; then
-      pid=
-      if shared_info=$(shared_pane_status "$project_path" "$role"); then
-        printf 'running|%s|%s\n' "${shared_info%%|*}" "${shared_info##*|}"
-      elif tmux_run has-session -t "$s" 2>/dev/null && pid=$(agent_status "$s" "$c"); [[ -n "$pid" ]]; then printf 'running|%s|%s\n' "$s" "$pid"; else printf 'stopped|%s|-\n' "$s"; fi
+      report_role_status "$project_path" "$role" "$c"
     elif [[ "$action" == ensure ]]; then ensure_one "$project_path" "$role"
     elif [[ "$action" == stop ]]; then
       catalog contains "$project_path"
       shared=$(shared_session_for "$project_path")
       if tmux_run has-session -t "=$shared" 2>/dev/null; then
         pane=$(pane_for "$shared" "$role" "$project_path") || die "role pane not found in shared session: $shared"
-        pid=$(agent_status "$pane" "$c") || die "shared pane is not running $c: $pane"
+        [[ $(tmux_run display-message -t "$pane" -p '#{pane_dead}') == 1 ]] || agent_status "$pane" "$c" >/dev/null || die "shared pane is not running $c: $pane"
         tmux_run kill-pane -t "$pane"
         s=$shared
       elif tmux_run has-session -t "$s" 2>/dev/null; then
-        pid=$(agent_status "$s" "$c") || true
-        [[ -n "$pid" ]] || die "session exists but is not running $c: $s"
+        pane=$(pane_for "$s" "$role" "$project_path") || pane=
+        [[ -n "$pane" && $(tmux_run display-message -t "$pane" -p '#{pane_dead}') == 1 ]] \
+          || agent_status "${pane:-=$s}" "$c" >/dev/null || die "session exists but is not running $c: $s"
         tmux_run kill-session -t "$s"
       fi
       printf 'stopped|%s|-\n' "$s"

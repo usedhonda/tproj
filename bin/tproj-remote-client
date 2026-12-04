@@ -303,11 +303,15 @@ if saved is not None and (pending_signal is None or pending_signal == -1) and "t
         observed = subprocess.run(["ssh", "-o", "BatchMode=yes", *ssh_options,
                                    "-T", "--", sys.argv[1], remote_status],
                                   stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=4)
-        state = observed.stdout.split("|", 1)[0] if observed.returncode == 0 else "unknown"
+        fields = observed.stdout.strip().split("|") if observed.returncode == 0 else []
+        state = fields[0] if fields else "unknown"
     except (OSError, subprocess.TimeoutExpired):
         state = "unknown"
     if state == "stopped":
-        print("tproj: remote " + sys.argv[5] + " ended; use Resume in the workspace to reopen its session.", file=sys.stderr)
+        detail = ""
+        if len(fields) == 4 and fields[3].startswith("exit=") and fields[3][5:].isascii() and fields[3][5:].isdigit():
+            detail = " (exit " + fields[3][5:] + "; output retained on the remote host)"
+        print("tproj: remote " + sys.argv[5] + " ended" + detail + "; use Resume in the workspace to reopen its session.", file=sys.stderr)
     elif state == "running":
         print("tproj: remote view closed; the agent is still running. Use Reconnect in the workspace.", file=sys.stderr)
     else:

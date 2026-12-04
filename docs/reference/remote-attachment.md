@@ -93,6 +93,13 @@ Focused proof: `bash tests/test-remote-client-mosh.sh`.
 
 ## Explicit startup of an ended pane
 
+A new role pane is tagged and configured to retain failures before launching
+the agent. The launch shell enters the project before updates or agent startup,
+so a project path inaccessible from the tmux server produces a visible error.
+An unsuccessful exit keeps its output on the owner host and appears as stopped
+in both list and status. The bounded exit status check reports the retained exit
+code, including after mosh closes. Explicit Stop can remove the retained pane.
+
 A retained tmux pane with `pane_dead=1` is stopped, regardless of its saved PID.
 Explicit `ensure`/`attach` restarts that dead pane without `-k`, preserving its
 stored launch argv (including an exact native resume ID). Explicit fresh or
