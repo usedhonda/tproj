@@ -66,12 +66,21 @@ class VMTests(unittest.TestCase):
             self.assertFalse(error['replayed'])
 
     def test_connection_outage_alert_once_preserves_active_state(self):
-        state={'cursor':5,'active':{'message_id':'held','sequence':6,'notified_at':1}}
+        state={'cursor':5,'active':{'message_id':'held','sequence':6,'notified_at':1,'stalled_notified':True}}
         with patch.object(vm_poll,'load_config',side_effect=OSError()):
             first=vm_poll.detect(Path('unused'),state)
             again=vm_poll.detect(Path('unused'),first['state'])
         self.assertEqual(first['decision'],'wake');self.assertEqual(again['decision'],'silent')
         self.assertEqual(again['state']['active'],state['active'])
+        page={'pending':[dict(message_id='held',sequence=6,state='accepted',expires_at=1000)],'next_cursor':6}
+        restored=vm_poll.decide(again['state'],page,400)
+        self.assertEqual(restored['reason'],'tproj-consumer-stalled')
+        self.assertEqual(restored['payload'],{'message_id':'held','action':'inspect_existing_work_not_resend'})
+        self.assertEqual(restored['state']['cursor'],5)
+        self.assertNotIn('error_notified',restored['state'])
+        flapped=dict(restored['state'],error_notified=True)
+        self.assertEqual(vm_poll.decide(flapped,page,430)['decision'],'silent')
+        self.assertEqual(vm_poll.decide(again['state'],page,1100)['decision'],'silent')
 
     def test_queued_pages_restart_outage_and_expiry_never_skip_next_message(self):
         def row(mid, seq, **kw):
@@ -91,7 +100,8 @@ class VMTests(unittest.TestCase):
         self.assertEqual(failed['decision'], 'wake')
         self.assertEqual(repeated['decision'], 'silent')
         resumed = vm_poll.decide(repeated['state'], page, 130)
-        self.assertEqual(resumed['decision'], 'silent')
+        self.assertEqual(resumed['reason'], 'tproj-consumer-stalled')
+        self.assertEqual(resumed['payload']['message_id'], 'first')
         self.assertNotIn('error_notified', resumed['state'])
         for state_after_first in ['presented', 'expired', 'cancelled', 'uncertain']:
             with self.subTest(state_after_first=state_after_first):

@@ -53,6 +53,12 @@ The active message is cleared only after authoritative state is terminal,
 expired or absent from its current page. After 180 seconds awaiting consumption,
 a single stalled-work wake asks for inspection, never a resend. A connection
 outage similarly emits one diagnostic wake per outage, retaining active state.
+The first successful poll after an outage rechecks the held original. If it
+still awaits consumption, the hook uses the existing stalled-work wake to request
+inspection of that same ID, even
+when it already issued a stalled-work hint. Recovery hints for the same
+original are at least 180 seconds apart. They contain metadata only, never
+another submission or permission to repeat uncertain work.
 
 On a message wake, Muse reads the exact ID, consumes the body, then ACKs.
 A question receives an ID-linked reply using a pre-persisted stable submission

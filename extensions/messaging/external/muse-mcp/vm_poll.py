@@ -10,22 +10,27 @@ import time
 from vm_client import invoke, load_config
 
 ACTIVE = frozenset(('accepted', 'queued', 'adapter_received', 'dispatching', 'uncertain'))
+STALL_AFTER = 180
 
 
 def decide(state, result, now):
     state = dict(state)
-    state.pop('error_notified', None)
+    recovered = state.pop('error_notified', False)
     rows = result.get('pending', [])
     cursor = int(state.get('cursor', 0))
     active = state.get('active')
     if active:
         row = next((x for x in rows if x.get('message_id') == active['message_id']), None)
         if row is not None and row.get('state') in ACTIVE and row.get('expires_at', now + 1) > now:
-            if now - active['notified_at'] >= 180 and not active.get('stalled_notified'):
+            last_recovery = active.get('recovery_notified_at')
+            if recovered and (last_recovery is None or now - last_recovery >= STALL_AFTER):
+                state['active'] = dict(active, recovery_notified_at=now, notified_at=now)
+            elif now - active['notified_at'] >= STALL_AFTER and not active.get('stalled_notified'):
                 state['active'] = dict(active, stalled_notified=True)
-                return dict(decision='wake', reason='tproj-consumer-stalled',
-                            payload={'message_id': active['message_id'], 'action': 'inspect_existing_work_not_resend'}, state=state)
-            return dict(decision='silent', reason='awaiting-consumption', state=state)
+            else:
+                return dict(decision='silent', reason='awaiting-consumption', state=state)
+            return dict(decision='wake', reason='tproj-consumer-stalled',
+                        payload={'message_id': active['message_id'], 'action': 'inspect_existing_work_not_resend'}, state=state)
         cursor = max(cursor, int(active['sequence']))
         state.pop('active', None)
     for row in rows:
