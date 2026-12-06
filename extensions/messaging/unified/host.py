@@ -174,8 +174,9 @@ class Host:
         or a new delivery/approval grant. Existing immutable labels win.
         """
         if (ep.get('platform') != 'cdx'
-                or (self.config.get('native_queue_enabled') is True)
-                != (self.config.get('native_consumer_enabled') is True)):
+                or ('native_queue_scope' not in self.config
+                    and (self.config.get('native_queue_enabled') is True)
+                    != (self.config.get('native_consumer_enabled') is True))):
             return
         rows = self.hub('diagnostic_identity', endpoint_ids=[ep['endpoint_id']]).get('endpoint_native', [])
         if any(row['endpoint_id'] == ep['endpoint_id'] for row in rows):
@@ -217,6 +218,10 @@ class Host:
         if len(markers) != 1:
             return False  # No established native lineage: existing legacy retirement.
         prior = markers[0]
+        if 'native_queue_scope' in self.config:
+            from native_consumer import configured_queue_thread
+            if prior['native_id'] != configured_queue_thread(self.config, old):
+                return False
         candidates = [ep for ep in discovered if ep['endpoint_id'] != old['endpoint_id']
                       and bool(ep.get('pane')) == bool(old.get('pane'))
                       and all(ep.get(k) == old.get(k) for k in ('host_id', 'participant_id', 'platform'))]
@@ -959,7 +964,8 @@ class Host:
         if op == 'messaging_capabilities':
             own = ['send_targets_v1', 'service_policy_v1', 'read_only_diagnose', 'diagnostic_identity', 'query_only_service',
                    'resource_exhausted', 'recipient_recovery_v1', 'native_cc_v1', 'service_alias_scope_v1',
-                   'service_generation_v1', 'conversation_mailbox_v1', 'submission_resume_v1']
+                   'service_generation_v1', 'conversation_mailbox_v1', 'submission_resume_v1',
+                   'native_queue_scope_v1']
             hub_caps = self.hub('messaging_capabilities')
             from native_consumer import BACKEND_VERSION
             return {'host_capabilities': own, 'messaging_owner': hub_caps,
@@ -1299,12 +1305,17 @@ class Host:
         ep = self._current_delivery_endpoint(ep['endpoint_id'])
         if ep is None:
             return
-        native_follow = (self.config.get('native_queue_enabled') is True
-                         and self.config.get('native_consumer_enabled') is True)
+        from native_publication import selected as queue_selected
+        queue_selected_for_endpoint = queue_selected(self, ep)
+        if queue_selected_for_endpoint is None:
+            return
+        native_follow = queue_selected_for_endpoint and self.config.get('native_consumer_enabled') is True
+        terminal_follow = (not queue_selected_for_endpoint if 'native_queue_scope' in self.config
+                           else self.config.get('native_queue_enabled') is not True)
         page = self.hub('claim', endpoint_id=ep['endpoint_id'],
-                        limit=32 if ep.get('platform') == 'cdx' and self.config.get('native_queue_enabled') is True else 1,
+                        limit=32 if queue_selected_for_endpoint else 1,
                         native_follow=native_follow,
-                        terminal_follow=self.config.get('native_queue_enabled') is not True,
+                        terminal_follow=terminal_follow,
                         after_sequence=self.claim_sequences.get(ep['endpoint_id'], 0))
         claims = page['messages']
         # SQL end wraps on the next tick (filtered empty need not). Restart resets only this scan
@@ -1376,8 +1387,7 @@ class Host:
             from native_cc import selected as cc_selected
             terminal_actor = local_envelope.get('delivery_actor', {}).get('route') == 'terminal'
             native_selected = (not terminal_actor and row['state'] == 'received' and (pinned_native or
-                               (ep.get('platform') == 'cdx'
-                                and self.config.get('native_queue_enabled') is True)
+                               queue_selected_for_endpoint
                                or cc_selected(self, ep)))
             if native_selected and not pinned_native:
                 # Persist route ownership before identity/prepare/I/O. Turning
@@ -1403,7 +1413,8 @@ class Host:
                     if self.native_publisher is None:
                         self.native_publisher = Publisher()
                     try:
-                        self.native_publisher.tick(self, ep, mid)
+                        if not self.native_publisher.tick(self, ep, mid):
+                            self.delivery_status(ep['endpoint_id'], mid, 'endpoint_unavailable')
                     except (HubError, QueueError, OSError, ValueError):
                         self.delivery_status(ep['endpoint_id'], mid, 'adapter_error')
                 else:

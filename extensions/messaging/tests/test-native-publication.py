@@ -52,6 +52,48 @@ class PublicationTest(unittest.TestCase):
         return {'ok': True, 'result': {'queuedSubmission': {'id': 'queue-id',
             'clientUserMessageId': n['client_id'], 'input': [{'type': 'text', 'text': n['prompt']}]}}}
 
+    def test_scoped_rollout_does_not_follow_a_switched_or_unselected_conversation(self):
+        import time
+        from native_consumer import resolve
+
+        _, jobs = self.fixture()
+        self.host.config['native_queue_scope'] = {self.ep['participant_id']: self.native}
+        self.host.endpoints = [self.ep]
+        self.host.refreshed = time.monotonic()
+        real_rpc = self.host.hub
+        claims = []
+
+        def rpc(op, **fields):
+            if op == 'claim':
+                claims.append((fields['native_follow'], fields['terminal_follow']))
+                return {'messages': [], 'next_sequence': 0}
+            return real_rpc(op, **fields)
+
+        self.host.hub = rpc
+        with patch('native_consumer.observe_tui_native') as observe:
+            observe.return_value = {'thread_id': self.native}
+            self.host._deliver_endpoint(self.ep)
+            observe.return_value = {'thread_id': '22222222-2222-4222-8222-222222222222'}
+            self.host._deliver_endpoint(self.ep)
+            self.assertEqual(claims, [(True, False)])
+            self.assertFalse(pub.Publisher().tick(self.host, self.ep, 'original'))
+            with self.assertRaisesRegex(HubError, 'outside the active scope'):
+                resolve(self.host, self.ep, {'hook': self.payload})
+            self.assertFalse(jobs)
+            self.assertNotIn('native_begin_present', self.calls)
+
+            observe.return_value = {'thread_id': self.native}
+            self.host.config['native_queue_scope'][self.ep['participant_id']] = '22222222-2222-4222-8222-222222222222'
+            self.host._deliver_endpoint(self.ep)
+            self.assertEqual(claims[-1], (False, True))
+            self.host.config['native_queue_scope'].clear()
+            self.host._deliver_endpoint(self.ep)
+            self.assertEqual(claims[-1], (False, True))
+            self.assertFalse(pub.Publisher().tick(self.host, self.ep, 'original'))
+            self.host.config['native_queue_scope'][self.ep['participant_id']] = self.native
+            self.assertTrue(pub.Publisher().tick(self.host, self.ep, 'original'))
+            self.assertEqual(jobs[0].packet['notice']['message_id'], self.original['message_id'])
+
     def test_two_handoffs_do_not_reuse_stale_actor_projection(self):
         from native_notice import bind_actor
         fixtures.ConsumerTest.transfer(self)

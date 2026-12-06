@@ -1096,6 +1096,22 @@ connection alone does not prove conversation notification coalescing, durable
 pending generations, no-lost-wake, Goal carry, or provider acceptance. Both
 native flags remain false until those activation prerequisites are proved.
 
+For a limited rollout, the Host operator can set `native_queue_scope` to a
+map from registered Codex participant IDs to exact native thread UUIDs. Use
+this only after checking the target's loaded, trusted hook and queue support.
+An explicit empty map selects no new Codex routes. An omitted map keeps the
+existing behavior of the host-wide flags. The map does not affect CC channel
+selection or confer any additional authority.
+
+The Host selects native publication only when the persisted native binding and
+the current process's live managed TUI relay binding both match the nominated thread. A
+nominated endpoint with unsettled live binding waits instead of claiming mail
+through either route. A different attested conversation and other participants
+retain terminal delivery. Publication and the hook's new body reservation
+independently recheck the scope. A pinned native original cannot be sent through
+terminal paste when scope changes. Already recorded context can still be
+reconciled against the same original once its authenticated endpoint is present.
+
 ### Native pending generation and drain
 
 `native_pending` and `native_drain` require the authenticated owner host, active

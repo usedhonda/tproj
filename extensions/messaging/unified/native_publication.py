@@ -10,11 +10,28 @@ import time
 import uuid
 
 from native_notice import prepare, verify, content_digest, validate_actor
-from native_consumer import _hook_binding, owns
+from native_consumer import _hook_binding, configured_queue_thread, owns, queue_scope_matches
 from native_queue import LIMIT, QueueError, _queued
 from protocol import HubError
 
 KEY = '_native_publication'
+
+
+def selected(host, endpoint):
+    """Return None when a nominated conversation's current binding is unsettled."""
+    if endpoint.get('platform') != 'cdx' or host.config.get('native_queue_enabled') is not True:
+        return False
+    if 'native_queue_scope' not in host.config:
+        return True
+    if host.config.get('native_consumer_enabled') is not True or not configured_queue_thread(host.config, endpoint):
+        return False
+    try:
+        native, _ = _hook_binding(host, endpoint)
+        if native['native_id'] != configured_queue_thread(host.config, endpoint):
+            return False
+        return True if queue_scope_matches(host.config, endpoint, native) else None
+    except (HubError, OSError, ValueError):
+        return None
 
 
 class Job:
@@ -187,6 +204,8 @@ class Publisher:
                 or host.config.get('native_consumer_enabled') is not True or ep.get('platform') != 'cdx'):
             return False
         native, _ = _hook_binding(host, ep)
+        if not queue_scope_matches(host.config, ep, native):
+            return False
         row = host.db.execute('SELECT * FROM deliveries WHERE message_id=?', (message_id,)).fetchone()
         if not row or row['endpoint_id'] != ep['endpoint_id']: raise QueueError('invalid_notice')
         if not owns(host.db, message_id):

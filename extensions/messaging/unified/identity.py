@@ -569,10 +569,10 @@ def native_storage_status():
 
 
 def observe_tui_native(endpoint, *, sessions_root=None, inspect_process=_process_info,
-                       descendants=_process_descendants, open_files=None):
+                       descendants=_process_descendants, open_files=None, relay_only=False):
     """Correlate an existing TUI's app-server binding or open rollout.
 
-    Called only for explicit recipient management, not every discovery tick.
+    A relay-only caller never walks open files to infer a legacy binding.
     No process environment or transcript body is read.
     """
     if endpoint.get('platform') != 'cdx' or not endpoint.get('pane'):
@@ -603,6 +603,8 @@ def observe_tui_native(endpoint, *, sessions_root=None, inspect_process=_process
         if not bound:
             raise IdentityError('managed TUI native connection unverified')
         return dict(thread_id=bound)
+    if relay_only:
+        raise IdentityError('managed TUI relay required')
     def files(process):
         result = subprocess.run(['lsof', '-n', '-P', '-p', str(process), '-Fn'],
                                 capture_output=True, text=True, timeout=5)

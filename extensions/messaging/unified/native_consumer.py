@@ -10,11 +10,26 @@ import time
 
 from native_notice import content_digest, prepare, verify, verify_record, validate_actor
 from protocol import HubError, success, NATIVE_CONTEXT_LIMIT
-from identity import CODEX_TUI_ROLLOUT_SOURCES
+from identity import CODEX_TUI_ROLLOUT_SOURCES, observe_tui_native
 
 BACKEND_VERSION = 5
 
 TOKEN = re.compile(r'^\[from:tproj-native-notice\] \[tproj-native-notice:([A-Za-z0-9_-]{43})\]\n')
+
+
+def configured_queue_thread(config, endpoint):
+    scope = config.get('native_queue_scope')
+    thread = scope.get(endpoint.get('participant_id')) if isinstance(scope, dict) else None
+    return thread if isinstance(thread, str) and re.fullmatch(
+        r'[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}', thread) else None
+
+
+def queue_scope_matches(config, endpoint, native):
+    if 'native_queue_scope' not in config:
+        return True
+    thread = configured_queue_thread(config, endpoint)
+    return (thread is not None and native['native_id'] == thread
+            and observe_tui_native(endpoint, relay_only=True)['thread_id'] == thread)
 
 
 def owns(db, message_id):
@@ -95,6 +110,9 @@ def resolve(host, ep, req):
     if not isinstance(payload, dict):
         raise HubError('identity_rejected', 'native hook payload required')
     native, _ = _hook_binding(host, ep, payload)
+    if ep.get('platform') == 'cdx' and 'native_queue_scope' in host.config:
+        if host.config.get('native_queue_enabled') is not True or not queue_scope_matches(host.config, ep, native):
+            raise HubError('identity_rejected', 'native queue conversation is outside the active scope')
     prompt = payload.get('prompt')
     if ep.get('platform') == 'cc':
         from native_cc import unwrap
