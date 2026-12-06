@@ -58,6 +58,32 @@ class ConsumerTest(unittest.TestCase):
         self.patch_home.start()
         self.addCleanup(self.patch_home.stop)
 
+    def test_preprompt_only_intercepts_native_notice_envelopes(self):
+        from native_cc import wrapper
+
+        def call(prompt):
+            payload = dict(self.payload, prompt=prompt)
+            stdout = io.StringIO()
+            with patch('sys.stdin', io.StringIO(json.dumps(payload))), patch('sys.stdout', stdout):
+                self.assertEqual(consumer.main(), 0)
+            return json.loads(stdout.getvalue()) if stdout.getvalue() else None
+
+        with patch('task_role._caller_request', return_value={}) as caller, \
+                patch('cli.config', return_value={'socket': 'fixture'}), \
+                patch('cli.rpc', return_value={'context': 'Peer context'}) as rpc:
+            self.assertIsNone(call('Document the syntax [tproj-native-notice:EXAMPLE].'))
+            self.assertIsNone(call('Example:\n' + self.notice['prompt']))
+            self.assertEqual(call('[from:tproj-native-notice] malformed')['decision'], 'block')
+            self.assertEqual(call(wrapper(self.notice['prompt']).removesuffix('</channel>'))['decision'], 'block')
+            caller.assert_not_called()
+            rpc.assert_not_called()
+
+            for prompt in (self.notice['prompt'], wrapper(self.notice['prompt'])):
+                with self.subTest(wrapped=prompt.startswith('<channel')):
+                    self.assertEqual(call(prompt)['hookSpecificOutput']['additionalContext'], 'Peer context')
+                    self.assertEqual(rpc.call_args.args[1]['hook']['prompt'], prompt)
+            self.assertEqual(rpc.call_count, 2)
+
     def test_relocated_codex_home_keeps_exact_hook_binding_and_rejects_child_links(self):
         original = self.home / '.codex'
         moved = self.home / 'ssd-codex'

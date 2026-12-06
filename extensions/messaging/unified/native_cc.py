@@ -19,20 +19,20 @@ from protocol import HubError
 from task_approval import matches_project
 
 SERVER = 'tproj-msg'
+CHANNEL_PREFIX = '<channel source="' + SERVER + '">\n'
+CHANNEL_SUFFIX = '\n</channel>'
 UUID = re.compile(r'[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}')
 LIMIT = 1048576
 
 
 def wrapper(prompt):
-    return '<channel source="' + SERVER + '">\n' + prompt + '\n</channel>'
+    return CHANNEL_PREFIX + prompt + CHANNEL_SUFFIX
 
 
 def unwrap(prompt):
-    prefix = '<channel source="' + SERVER + '">\n'
-    suffix = '\n</channel>'
-    if not isinstance(prompt, str) or not prompt.startswith(prefix) or not prompt.endswith(suffix):
+    if not isinstance(prompt, str) or not prompt.startswith(CHANNEL_PREFIX) or not prompt.endswith(CHANNEL_SUFFIX):
         raise HubError('identity_rejected', 'exact native CC channel wrapper required')
-    return prompt[len(prefix):-len(suffix)]
+    return prompt[len(CHANNEL_PREFIX):-len(CHANNEL_SUFFIX)]
 
 
 def transcript(ep, native, payload=None):

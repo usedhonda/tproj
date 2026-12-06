@@ -272,12 +272,14 @@ def main():
         if not isinstance(payload, dict) or not isinstance(payload.get('prompt'), str):
             return 0
         prompt = payload['prompt']
-        if not prompt.startswith('[from:tproj-native-notice]') and '[tproj-native-notice:' not in prompt:
-            return 0
+        marker = '[from:tproj-native-notice]'
+        if not prompt.startswith(marker):
+            from native_cc import CHANNEL_PREFIX, unwrap
+            if not prompt.startswith(CHANNEL_PREFIX + marker):
+                return 0
+            prompt = unwrap(prompt)
         if not TOKEN.match(prompt):
-            from native_cc import unwrap
-            if not TOKEN.match(unwrap(prompt)):
-                raise HubError('identity_rejected', 'malformed native notice')
+            raise HubError('identity_rejected', 'malformed native notice')
         import cli
         import task_role
         request = task_role._caller_request(payload)

@@ -943,7 +943,10 @@ resolve attempts never return the body again. A persisted native reference exclu
 that original from terminal paste and legacy user-prompt receipt matching. This is
 one-shot body exposure, not crash-safe exactly-once execution or guaranteed recovery
 from a pre-context crash. The hook blocks an unavailable/malformed reference rather
-than letting it fall back to a direct user prompt; ordinary prompts are unaffected.
+than letting it fall back to a direct user prompt. It recognizes the reserved sender
+marker at the start of a prompt or immediately inside the tproj CC channel
+wrapper. An ordinary prompt that quotes the reference syntax does not invoke
+the mailbox or receive a block decision.
 
 Recovery examines only a bounded tail of the pinned native transcript. A reference
 record alone is insufficient. Both a valid complete reference and the exact prepared
