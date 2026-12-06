@@ -1739,7 +1739,10 @@ Existing message recipients, reply authorization and task bindings stay with
 their original native conversation.
 Legacy terminal delivery rechecks the live conversation and draft after the
 Hub reserves presentation. If nothing reached the pane, the exact reservation
-can return to waiting. Once terminal I/O has started, a failure remains
+can return to waiting. The Host journals the reservation ID before contacting
+the Hub, so a lost successful reservation can be released after restart
+without writing to the terminal. A pending Hub snapshot alone cannot settle
+an unanswered reservation. Once terminal I/O may have started, a failure remains
 uncertain until the original ID is reconciled. A desktop draft and terminal
 paste are independent inputs; this recheck is not atomic native presentation.
 Unavailable relay initialization leaves ordinary Codex startup available.

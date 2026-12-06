@@ -58,6 +58,30 @@ class UnifiedHostIdentityTest(unittest.TestCase):
                 rpc('defer_unwritten_terminal', **captured)
             self.assertNotEqual(next_attempt['terminal_reservation'], captured['terminal_reservation'])
 
+            def lose_reply(op, **args):
+                result = rpc(op, **args)
+                if op == 'begin_present':
+                    raise HubError('unavailable', 'fixture lost successful reserve reply')
+                return result
+
+            rpc('submit', message=dict(message_id='lost-reservation', sender_endpoint='sender',
+                                       target='demo.cc', body='fixture'))
+            h.hub = lose_reply
+            with patch.object(identity, '_process_info', return_value={'pid_start': 11}), \
+                 patch.object(host_mod.subprocess, 'run', return_value=CompletedProcess([], 0)) as commands:
+                h._deliver_endpoint(ep)
+            self.assertEqual([c.args[0][0] for c in commands.call_args_list], ['bash'])
+            self.assertEqual(rpc('diagnose', message_id='lost-reservation', endpoint_id='tui')['state'], 'dispatching')
+            resumed = host_mod.Host({'journal': str(Path(tmp)/'journal.db'), 'host_id': owner})
+            self.addCleanup(resumed.db.close)
+            resumed.hub = rpc
+            reserved = resumed.db.execute("SELECT * FROM deliveries WHERE message_id='lost-reservation'").fetchone()
+            self.assertEqual(reserved['state'], 'reserving')
+            resumed._recover_unwritten_terminal(reserved, 'endpoint_unavailable')
+            self.assertEqual(rpc('diagnose', message_id='lost-reservation', endpoint_id='tui')['state'], 'adapter_received')
+            self.assertEqual(resumed.db.execute(
+                "SELECT state FROM deliveries WHERE message_id='lost-reservation'").fetchone()[0], 'received')
+
     def test_verified_relay_switch_rotates_route_without_moving_old_mail(self):
         from unittest.mock import patch
         from hub import Hub, HubError

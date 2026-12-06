@@ -1253,6 +1253,9 @@ class Host:
             self.refresh()
         if not self.config.get('delivery_enabled', False):
             return
+        for row in self.db.execute("SELECT * FROM deliveries WHERE state='reserving' AND updated<? "
+                                   "ORDER BY updated LIMIT 4", (time.time() - 2,)).fetchall():
+            self._recover_unwritten_terminal(row, 'endpoint_unavailable')
         for ep in list(self.endpoints):
             try:
                 self._deliver_endpoint(ep)
@@ -1264,6 +1267,32 @@ class Host:
                     self._journal_needs_reopen = True
                     self._reopen_delivery_journal()
                 print('delivery endpoint failure: ' + type(exc).__name__, file=sys.stderr, flush=True)
+
+    def _recover_unwritten_terminal(self, row, reason):
+        envelope = json.loads(row['envelope'])
+        held = envelope['_terminal_reservation']
+        mid, ep = row['message_id'], row['endpoint_id']
+        try:
+            status = self.hub('defer_unwritten_terminal', endpoint_id=ep, message_id=mid,
+                              incarnation=held['incarnation'], terminal_reservation=held['id'], reason=reason)
+        except (HubError, OSError):
+            try:
+                status = self.hub('query', endpoint_id=ep, message_id=mid)
+            except (HubError, OSError):
+                status = {}
+            # A pending snapshot cannot rule out a reserve RPC still in
+            # flight. Only a successful release or a terminal read settles it.
+            if isinstance(status, dict) and status.get('state') in ('accepted', 'queued', 'adapter_received'):
+                status = {}
+        current = status.get('state') if isinstance(status, dict) and status.get('message_id') == mid else None
+        if current in ('adapter_received', 'cancelled', 'expired', 'rejected', 'stale_session', 'presented'):
+            del envelope['_terminal_reservation']
+            state = 'received' if current == 'adapter_received' else current
+            self.db.execute("UPDATE deliveries SET envelope=?,state=?,updated=? WHERE message_id=? AND state='reserving'",
+                            (json.dumps(envelope), state, time.time(), mid))
+        else:
+            self.db.execute("UPDATE deliveries SET updated=? WHERE message_id=? AND state='reserving'", (time.time(), mid))
+        self.db.commit()
 
     def _deliver_endpoint(self, ep):
         """One recipient fault boundary on the existing shared scheduler."""
@@ -1338,7 +1367,7 @@ class Host:
                             (mid, ep['endpoint_id'], json.dumps(msg), 'received', None, time.time()))
             self.db.commit()
             row = self.db.execute('SELECT * FROM deliveries WHERE message_id=?', (mid,)).fetchone()
-            if row['endpoint_id'] != ep['endpoint_id']:
+            if row['endpoint_id'] != ep['endpoint_id'] or row['state'] == 'reserving':
                 continue
             from native_consumer import owns, recover
             native_owned = owns(self.db, mid)
@@ -1517,11 +1546,15 @@ class Host:
             # The hub owns the atomic cancellation gate.  Claiming here
             # immediately before terminal access prevents a cancel racing
             # with paste from being reported as successful.
+            token = str(uuid.uuid4())
+            local_envelope['_terminal_reservation'] = {'id': token, 'incarnation': ep['incarnation']}
+            self.db.execute("UPDATE deliveries SET state='reserving',envelope=?,updated=? WHERE message_id=?",
+                            (json.dumps(local_envelope), time.time(), mid))
+            self.db.commit()
             try:
                 gate = self.hub('begin_present', endpoint_id=ep['endpoint_id'], message_id=mid,
-                                terminal_recheck=True)
+                                terminal_recheck=True, terminal_reservation=token)
             except HubError:
-                self.delivery_status(ep['endpoint_id'], mid, 'adapter_error')
                 continue
             if not isinstance(gate, dict) or gate.get('ok') is False:
                 continue
@@ -1541,16 +1574,8 @@ class Host:
             except (IdentityError, OSError, subprocess.SubprocessError):
                 defer_reason = 'endpoint_unavailable'
             if defer_reason:
-                token = gate.get('terminal_reservation')
-                if token:
-                    try:
-                        self.hub('defer_unwritten_terminal', endpoint_id=ep['endpoint_id'],
-                                 incarnation=ep['incarnation'], message_id=mid,
-                                 terminal_reservation=token, reason=defer_reason)
-                    except HubError:
-                        self.mark_uncertain(mid, 'adapter_interrupted')
-                else:
-                    self.mark_uncertain(mid, 'adapter_interrupted')
+                reserved = self.db.execute('SELECT * FROM deliveries WHERE message_id=?', (mid,)).fetchone()
+                self._recover_unwritten_terminal(reserved, defer_reason)
                 continue
             # Resolve displayed sender from the hub, never from a stale local alias copy.
             sender = msg.get('sender_address') or msg['sender_endpoint']

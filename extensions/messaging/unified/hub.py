@@ -1215,7 +1215,9 @@ class Hub:
                 result.update(content_hash=req["content_hash"], endpoint_id=ep["endpoint_id"],
                               incarnation=ep["incarnation"], native_kind=marker["native_kind"], native_id=marker["native_id"])
             elif req.get('terminal_recheck') is True:
-                token = str(uuid.uuid4())
+                token = req.get('terminal_reservation', str(uuid.uuid4()))
+                if not isinstance(token, str) or not re.fullmatch(r'[0-9a-f-]{36}', token):
+                    raise HubError('invalid_status', 'terminal reservation ID required')
                 binding = json.dumps([host, ep['endpoint_id'], ep['incarnation'], token])
                 self.db.execute('INSERT INTO metadata(key,value) VALUES(?,?)',
                                 ('terminal_reservation:' + msg['message_id'], binding))
