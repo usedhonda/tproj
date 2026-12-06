@@ -120,6 +120,21 @@ def _reconnecting_terminal(h, endpoint, old):
             and not _marker(h, endpoint))
 
 
+def _cold_native_mailbox(h, participant):
+    """Find an unambiguous previously verified conversation, independent of PID."""
+    owner = (participant['host_id'], participant['participant_id'])
+    scope = "e.host_id=? AND e.participant_id=? AND e.platform='cdx' AND e.retired=1"
+    source = 'FROM endpoints e JOIN endpoint_native n USING(endpoint_id) WHERE ' + scope
+    identities = h.db.execute('SELECT DISTINCT n.native_kind,n.native_id ' + source + ' LIMIT 2', owner).fetchall()
+    if len(identities) > 1:
+        raise HubError('ambiguous_target', 'more than one verified historical conversation')
+    if identities:
+        return h._row('SELECT e.* ' + source + ' AND n.native_kind=? AND n.native_id=? '
+                      'ORDER BY (e.pane IS NOT NULL) DESC,e.last_heartbeat DESC,e.endpoint_id LIMIT 1',
+                      (*owner, *identities[0]))
+    return None
+
+
 def new_message_recipient(h, participant):
     pref = h._row('SELECT * FROM recipient_preferences WHERE participant_id=?', (participant['participant_id'],))
     if not pref or pref['candidate'] is None:
@@ -135,6 +150,10 @@ def new_message_recipient(h, participant):
             return terminals[0]  # A stale surface does not erase this exact mailbox.
         if len(endpoints) == 1 and endpoints[0]['platform'] == 'cdx' and _marker(h, endpoints[0]):
             return endpoints[0]
+        if not endpoints or (len(endpoints) == 1 and endpoints[0]['platform'] == 'cdx'):
+            previous = _cold_native_mailbox(h, participant)
+            if previous:
+                return previous
         if len(endpoints) == 2 and len(terminals) == 1:
             app = next((row for row in endpoints if not row['pane']), None)
             if app and app['platform'] == 'cdx' and h._now() - app['last_heartbeat'] <= 30:

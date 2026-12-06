@@ -1735,6 +1735,11 @@ Unavailable relay initialization leaves ordinary Codex startup available.
 New submissions can wait during a reconnect without a recipient preference
 when the owner can match the single managed caller to a previously verified
 terminal in the same tmux session. A competing attested thread stays ambiguous.
+When all surfaces have retired, or only an unattested replacement is
+registered, a single previously verified owner conversation can also receive
+new submissions in its original mailbox. Multiple historical conversations in
+that state remain ambiguous. A replacement can present waiting messages only
+after verification of the original native identity.
 While using the relay, terminal paste requires current thread proof even for
 a message addressed directly to the live endpoint.
 

@@ -180,6 +180,29 @@ class RecipientRecoveryTest(unittest.TestCase):
             self.send('different-thread')
         self.assertEqual(self.h.dispatch(dict(actor, op='claim', terminal_follow=True))['messages'], [])
 
+    def test_cold_mailbox_never_pins_to_unverified_replacement(self):
+        for endpoint in ('tui', 'app'):
+            self.call('endpoint_retire', endpoint_id=endpoint, preserve_mailbox=True)
+        with self.assertRaisesRegex(HubError, 'historical conversation'):
+            self.send('ambiguous-history')
+
+        # The app server and old terminal were two surfaces of one native.
+        self.h.db.execute("UPDATE endpoint_native SET native_id=? WHERE endpoint_id='app'", (OTHER,))
+        self.assertEqual(self.send('while-stopped')['state'], 'queued')
+        self.register('replacement', 'b', 'p:cdx', '%3')
+        self.assertEqual(self.send('while-unverified')['state'], 'queued')
+        actor = dict(host_id='b', host_token='b-token', endpoint_id='replacement')
+        self.assertEqual(self.h.dispatch(dict(actor, op='claim', terminal_follow=True))['messages'], [])
+        self.attest('replacement', NATIVE)
+        self.assertEqual(self.h.dispatch(dict(actor, op='claim', terminal_follow=True))['messages'], [])
+
+        self.call('endpoint_retire', endpoint_id='replacement', preserve_mailbox=True)
+        self.register('resumed', 'b', 'p:cdx', '%4')
+        self.attest('resumed', OTHER)
+        claimed = self.h.dispatch(dict(actor, op='claim', endpoint_id='resumed', terminal_follow=True))['messages']
+        for mid in ('while-stopped', 'while-unverified'):
+            self.assertIn((mid, 'tui'), [(m['message_id'], m['recipient_endpoint']) for m in claimed])
+
     def test_restart_never_follows_other_native_or_ambiguous_or_stale_writer(self):
         self.call('recipient_select', target='project.cdx', candidate=self.candidate, expected_revision=0)
         self.h.dispatch(dict(op='endpoint_retire', host_id='b', host_token='b-token', endpoint_id='tui'))
