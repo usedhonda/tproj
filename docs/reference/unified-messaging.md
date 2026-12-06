@@ -1710,6 +1710,11 @@ If only the surface is stale, an already determined native mailbox can accept
 new messages while presentation waits. An explicit selected attestation can
 also anchor the mailbox while all its surfaces are absent. A different active
 conversation is never evidence that a waiting original should move.
+If a selected terminal retires and one replacement TUI has no native
+attestation yet, a single fresh managed caller attested to the selected
+native lets submissions wait in the original mailbox. The target indicates
+`waiting_for_conversation_consumer`. The replacement cannot read or present
+those messages until its own same-native binding is verified.
 A server registry record must not hide the live terminal from discovery or
 block its independent attestation. Only an absent previous endpoint of the
 same surface type can defer attestation for the existing handoff procedure.

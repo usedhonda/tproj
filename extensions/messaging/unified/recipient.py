@@ -129,7 +129,7 @@ def new_message_recipient(h, participant):
     try:
         return _selected_endpoint(h, participant['host_id'], pref['candidate'])
     except HubError as exc:
-        if exc.code not in ('stale_session', 'endpoint_unavailable', 'no_recipient'):
+        if exc.code not in ('stale_session', 'endpoint_unavailable', 'no_recipient', 'ambiguous_target'):
             raise
         candidate = h._row('SELECT * FROM recipient_candidates WHERE candidate=?', (pref['candidate'],))
         old = h._row('SELECT * FROM endpoints WHERE endpoint_id=?', (candidate['endpoint_id'],)) if candidate else None
@@ -140,7 +140,19 @@ def new_message_recipient(h, participant):
             raise
         active = h.db.execute('SELECT * FROM endpoints WHERE participant_id=? AND retired=0',
                               (participant['participant_id'],)).fetchall()
-        if any(row['endpoint_id'] != old['endpoint_id'] and not h._matching_native(row, old) for row in active):
+        unmatched = [row for row in active
+                     if row['endpoint_id'] != old['endpoint_id'] and not h._matching_native(row, old)]
+        if exc.code == 'ambiguous_target':
+            # A reconnecting TUI has no attestation yet. A single live managed
+            # caller on the selected native proves its mailbox still exists,
+            # but does not prove that the new pane can present it.
+            if (not old['retired'] or len(active) != 2 or len(unmatched) != 1
+                    or not unmatched[0]['pane'] or unmatched[0]['platform'] != 'cdx'
+                    or unmatched[0]['host_id'] != old['host_id'] or _marker(h, unmatched[0])
+                    or not any(not row['pane'] and h._now() - row['last_heartbeat'] <= 30
+                               and h._matching_native(row, old) for row in active)):
+                raise
+        elif unmatched:
             raise
         return old  # Explicitly selected native, temporarily without a presentation surface.
 
