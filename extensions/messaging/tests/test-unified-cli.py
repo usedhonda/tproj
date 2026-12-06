@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-import json, os, socket, tempfile, threading, unittest, sys
+import io, json, os, socket, tempfile, threading, unittest, sys
 from pathlib import Path
 from unittest.mock import patch
 
@@ -104,14 +104,33 @@ class CliTest(unittest.TestCase):
                 server.close()
             thread = threading.Thread(target=serve, daemon=True); thread.start()
             cfg = root / "config.json"; cfg.write_text(json.dumps({"socket": str(sock_path)}))
-            with patch.object(cli, "DEFAULT_SPOOL", spool), patch.object(cli, "DEFAULT_CONFIG", cfg), patch("sys.stdin", new=__import__("io").StringIO("hello `world`\n")):
-                self.assertEqual(cli.main(["proj.cc", "--stdin"]), 0)
+            with patch.object(cli, "DEFAULT_SPOOL", spool), patch.object(cli, "DEFAULT_CONFIG", cfg), patch("sys.stdin", new=io.StringIO("hello `world`\n")):
+                self.assertEqual(cli.main(["--submission-id", "fixture-send", "proj.cc", "--stdin"]), 0)
             first = seen[0]["submission_id"]
+            self.assertEqual(first, "fixture-send")
             self.assertEqual(json.loads(spool.read_text())[first]["body"], "hello `world`\n")
             with patch.object(cli, "DEFAULT_SPOOL", spool), patch.object(cli, "DEFAULT_CONFIG", cfg):
                 self.assertEqual(cli.main(["--retry", first]), 0)
             self.assertEqual(seen[1]["submission_id"], first)
             thread.join(1)
+
+    def test_explicit_reply_id_cannot_replace_saved_payload(self):
+        with tempfile.TemporaryDirectory() as raw:
+            spool = Path(raw) / "spool.json"
+            args = ["reply", "original", "--stdin", "--submission-id", "fixture-reply"]
+            with patch.object(cli, "DEFAULT_SPOOL", spool), \
+                    patch.object(cli, "config", return_value={"socket": "fake"}), \
+                    patch.object(cli, "rpc", return_value={}) as rpc:
+                with patch("sys.stdin", new=io.StringIO("original reply")):
+                    self.assertEqual(cli.main(args), 0)
+                first = rpc.call_args.args[1]
+                self.assertEqual(first["submission_id"], "fixture-reply")
+                with patch("sys.stdin", new=io.StringIO("different reply")), \
+                        patch("sys.stderr", new=io.StringIO()) as stderr:
+                    self.assertEqual(cli.main(args), 2)
+                self.assertIn("id_conflict", stderr.getvalue())
+                self.assertEqual(rpc.call_count, 1)
+                self.assertEqual(cli.read_spool(spool), {"fixture-reply": first})
 
     def test_retry_corrects_explicit_selectors_without_changing_saved_payload(self):
         with tempfile.TemporaryDirectory() as raw:

@@ -121,8 +121,15 @@ def submission(request: dict, *, spool: Path | None = None, retry: str | None = 
         else:
             mid = str(request.get("submission_id") or uuid.uuid4())
             request = dict(request, submission_id=mid)
-            saved[mid] = request
-            write_spool(spool, saved)
+            prior = saved.get(mid)
+            if isinstance(prior, dict) and (
+                request.get("op") in ("send", "reply") or prior.get("op") in ("send", "reply")
+            ):
+                if prior != request:
+                    raise ClientError(f"submission ID already saved: {mid}; use --retry", "id_conflict")
+            else:
+                saved[mid] = request
+                write_spool(spool, saved)
     finally:
         lock.close()
     return request, saved
@@ -195,6 +202,10 @@ def _caller_request(op: str, **kwargs) -> dict:
 def main(argv: list[str] | None = None) -> int:
     args = parser().parse_args(argv)
     try:
+        if args.submission_id == "":
+            raise ClientError("--submission-id must not be empty", "invalid_argument")
+        if args.retry and args.submission_id is not None:
+            raise ClientError("--retry already supplies the submission ID", "invalid_argument")
         if args.all and args.target != 'targets':
             raise ClientError('--all is only supported with targets', 'invalid_argument')
         if args.target == 'targets' and (args.retry or args.stdin or args.list or args.status or args.body):
@@ -285,7 +296,8 @@ def main(argv: list[str] | None = None) -> int:
             if not args.body: raise ClientError("reply requires message ID")
             body = sys.stdin.read() if args.stdin else ""
             if not args.stdin: raise ClientError("reply requires --stdin")
-            req = _caller_request("reply", message_id=args.body, body=body, session=args.session, **{"as": args.claimed_alias})
+            req = _caller_request("reply", message_id=args.body, body=body, session=args.session,
+                                  submission_id=args.submission_id, **{"as": args.claimed_alias})
             req, _ = submission(req, retry=args.retry)
             result = rpc(cfg["socket"], req)
         elif args.target == "inbox":
@@ -302,7 +314,7 @@ def main(argv: list[str] | None = None) -> int:
             body = sys.stdin.read() if args.stdin else (args.body or "")
             if not body: raise ClientError("message body is required")
             req = _caller_request("send", target=args.target, body=body, session=args.session,
-                                  **{"as": args.claimed_alias})
+                                  submission_id=args.submission_id, **{"as": args.claimed_alias})
             req, _ = submission(req, retry=args.retry)
             result = rpc(cfg["socket"], req)
         if args.json or args.target in ("inbox", "message", "directory"):

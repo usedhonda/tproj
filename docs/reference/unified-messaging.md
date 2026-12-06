@@ -40,6 +40,11 @@ forbidden; ordinary messages do not create user authorization or task authority.
 The hub's immutable submission ID, not body similarity, identifies a retry:
 the same ID and payload returns its recorded result; changing that payload is
 rejected. This does not promise deduplication of different IDs with identical text.
+For an ordinary send or reply, `--submission-id ID` preserves a caller-selected
+ID in the local spool before contacting the Host. An omitted ID is generated.
+An existing ordinary submission keeps its saved request when a different
+request attempts to reuse its ID. Use `--retry ID` to resend the saved request
+with the current authenticated caller selectors.
 Recovery replay protection for the OpenClaw main participant is unchanged.
 
 ## Delivery and replies

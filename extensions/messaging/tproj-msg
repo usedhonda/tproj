@@ -14,7 +14,7 @@ unified_target_arg() {
   for arg in "$@"; do
     if (( skip )); then skip=0; continue; fi
     case "$arg" in
-      --session|--as|--retry|--remote|--remote-client|--remote-session|--allow-relay|--allow-fanout|--allow-chi-retry|--ttl|--role-epoch|--orchestrator)
+      --session|--as|--retry|--submission-id|--remote|--remote-client|--remote-session|--allow-relay|--allow-fanout|--allow-chi-retry|--ttl|--role-epoch|--orchestrator)
         skip=1; continue ;;
       --session=*|--as=*|--retry=*|--remote=*|--remote-client=*|--remote-session=*|--allow-relay=*|--allow-fanout=*|--allow-chi-retry=*|--ttl=*|--role-epoch=*|--orchestrator=*)
         continue ;;
@@ -62,7 +62,7 @@ if $UNIFIED_ACTIVE; then
   for _arg in "$@"; do
     if (( _scan_skip )); then _scan_skip=0; continue; fi
     case "$_arg" in
-      --session|--as|--retry|--remote-session|--allow-relay|--allow-fanout|--allow-chi-retry|--ttl|--role-epoch|--orchestrator) _scan_skip=1; continue ;;
+      --session|--as|--retry|--submission-id|--remote-session|--allow-relay|--allow-fanout|--allow-chi-retry|--ttl|--role-epoch|--orchestrator) _scan_skip=1; continue ;;
       --session=*|--as=*|--retry=*|--remote-session=*|--allow-relay=*|--allow-fanout=*|--allow-chi-retry=*|--ttl=*|--role-epoch=*|--orchestrator=*) continue ;;
       --new-task|--role-handoff) echo "tproj-msg: $_arg is retired under unified enrollment; use tproj-task --help" >&2; exit 64 ;;
       --desktop) _ordinary=false ;;
@@ -174,6 +174,7 @@ Usage:
   tproj-msg <target> <message>         Send message
   tproj-msg --stdin <target>           Send message from stdin
   tproj-msg reply <message-id> --stdin Reply to a message (body from stdin)
+  --submission-id ID                  Set the ID for a new send or reply
   tproj-msg inbox --cursor <n> --limit <n> [--json]
                                        List inbox messages
   tproj-msg whoami                     Show the bound current conversation
