@@ -12,13 +12,39 @@ import uuid
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 from extensions.messaging.unified.hub import Hub, HubError
 from extensions.messaging.unified.identity import observe_tui_native, IdentityError
-from extensions.messaging.unified.tui_binding import Binding
+from extensions.messaging.unified.tui_binding import Binding, managed_args
 
 NATIVE = '00000000-0000-4000-8000-000000000001'
 OTHER = '00000000-0000-4000-8000-000000000002'
 
 
 class SharedTuiBindingTest(unittest.TestCase):
+    def test_stock_permission_flags_are_removed_only_for_equivalent_daemon_policy(self):
+        from unittest.mock import Mock
+
+        args = ['resume', '--last', '-s', 'danger-full-access', '-a', 'never', '--search']
+        policy = {'sandbox_mode': 'danger-full-access', 'approval_policy': 'never'}
+        for config in (policy, dict(policy, sandbox_mode='read-only'),
+                       dict(policy, default_permissions='profile'), {}):
+            with self.subTest(config=config):
+                socket = Mock()
+                socket.recv.side_effect = [json.dumps({'id': 1, 'result': {}}),
+                                          json.dumps({'id': 2, 'result': {'config': config}})]
+                if config == policy:
+                    self.assertEqual(managed_args(args, socket), ['resume', '--last', '--search'])
+                    calls = [json.loads(call.args[0]) for call in socket.send.call_args_list]
+                    self.assertEqual([call['method'] for call in calls], ['initialize', 'initialized', 'config/read'])
+                    self.assertEqual(calls[-1]['params']['cwd'], str(Path.cwd().resolve()))
+                else:
+                    with self.assertRaises(ValueError):
+                        managed_args(args, socket)
+                self.assertEqual(args[2:6], ['-s', 'danger-full-access', '-a', 'never'])
+        socket = Mock()
+        with self.assertRaises(ValueError):
+            managed_args(args + ['--config', 'sandbox_mode="read-only"'], socket)
+        self.assertEqual(managed_args(['resume', '--last'], socket), ['resume', '--last'])
+        socket.send.assert_not_called()
+
     def test_structured_background_open_and_unsubscribe_preserve_foreground(self):
         binding = Binding()
         original = {'id': NATIVE, 'cwd': '/project', 'ephemeral': False}

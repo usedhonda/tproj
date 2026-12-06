@@ -16,10 +16,10 @@ from http import HTTPStatus
 
 try:
     from .identity import IdentityError, _canonical, _NATIVE_THREAD_ID, _process_info, peer_credentials
-    from .native_queue import QueueError, private_socket, queue_client
+    from .native_queue import QueueError, _response, private_socket, queue_client
 except ImportError:
     from identity import IdentityError, _canonical, _NATIVE_THREAD_ID, _process_info, peer_credentials
-    from native_queue import QueueError, private_socket, queue_client
+    from native_queue import QueueError, _response, private_socket, queue_client
 
 
 class Binding:
@@ -199,6 +199,42 @@ def relay(upstream, directory, parent):
         directory.rmdir()
 
 
+def managed_args(args, connection):
+    """Remove only the stock overrides when they duplicate daemon policy."""
+    if tuple(args) != ('resume', '--last', '-s', 'danger-full-access', '-a', 'never', '--search'):
+        if any(arg.split('=', 1)[0] in (
+                '--sandbox', '--ask-for-approval', '--permissions', '--permission-profile',
+                '--full-auto', '--dangerously-bypass-approvals-and-sandbox', '--yolo',
+                '--config', '--profile') or arg.startswith(('-s', '-a', '-c', '-p')) for arg in args):
+            raise ValueError('explicit Codex settings require ordinary launch')
+        return args
+
+    deadline = time.monotonic() + 3
+
+    def read(number, method, params):
+        connection.send(json.dumps({'id': number, 'method': method, 'params': params}))
+        for _ in range(64):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            reply = _response(json.loads(connection.recv(timeout=remaining)), number)
+            if reply is not None:
+                return reply.get('result')
+        raise QueueError('policy_read_unavailable')
+
+    if not isinstance(read(1, 'initialize', {'clientInfo': {
+            'name': 'tproj-tui-policy', 'version': '1'}}), dict):
+        raise QueueError('policy_read_unavailable')
+    connection.send('{"method":"initialized"}')
+    result = read(2, 'config/read', {'cwd': str(Path.cwd().resolve()), 'includeLayers': False})
+    config = result.get('config') if isinstance(result, dict) else None
+    if (not isinstance(config, dict) or config.get('sandbox_mode') != 'danger-full-access'
+            or config.get('approval_policy') != 'never'
+            or any(config.get(key) is not None for key in ('default_permissions', 'permissions', 'permission_profile'))):
+        raise ValueError('managed Codex daemon policy is not equivalent')
+    return ['resume', '--last', '--search']
+
+
 def launch(argv):
     """Use the existing Codex daemon when supported; ordinary CLI remains optional."""
     try:
@@ -215,8 +251,9 @@ def launch(argv):
         unix_connect = queue_client()
         from websockets.exceptions import WebSocketException
         try:
-            with unix_connect(private_socket(upstream), uri='ws://localhost', open_timeout=1, close_timeout=.1):
-                pass  # Check reachability without subscribing to or changing a thread.
+            with unix_connect(private_socket(upstream), uri='ws://localhost', open_timeout=1,
+                              close_timeout=.1, max_size=262144) as connection:
+                args = managed_args(argv[1:], connection)
         except WebSocketException as exc:
             raise QueueError('transport_unavailable') from exc
         directory = Path(tempfile.mkdtemp(prefix='tproj-tui-', dir='/tmp'))
@@ -227,7 +264,7 @@ def launch(argv):
         path = directory / 'rpc'
         while child.poll() is None and time.monotonic() < deadline:
             if path.is_socket():
-                argv = [str(executable), *argv[1:], '--remote', 'unix://' + str(path)]
+                argv = [str(executable), *args, '--remote', 'unix://' + str(path)]
                 break
             time.sleep(.04)
         else:
