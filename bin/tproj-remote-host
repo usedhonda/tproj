@@ -222,19 +222,15 @@ start_command() {
   # is unreadable in the server's context. Check from inside that context.
   printf 'cd %q || { printf "tproj: remote workspace directory is inaccessible\\n" >&2; exit 1; }; ' "$p"
   q=$(printf '%q' "$c")
-  if [[ "$r" == cdx && -f "$p/.local/tproj-codex-binding" && -f "$HOME/lib/tproj-msg-unified/tui_binding.py" ]]; then
-    local binding_python
-    if binding_python=$(resolve_cli python3) && [[ -n "$binding_python" ]]; then
-      printf -v q '%q %q launch %q' "$binding_python" "$HOME/lib/tproj-msg-unified/tui_binding.py" "$c"
-    fi
+  if [[ "$r" == cdx ]]; then
+    update_path="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/tproj-cli-update"
+    [[ -x "$update_path" ]] || update_path=$(resolve_cli tproj-cli-update)
   fi
   if [[ "$fresh" == true ]]; then
     launch_cmd="exec $q"
     if [[ "$r" == cdx ]]; then
-      update_path="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/tproj-cli-update"
-      [[ -x "$update_path" ]] || update_path=$(resolve_cli tproj-cli-update)
       if [[ -n "$update_path" ]]; then
-        printf '%q --launch %q' "$update_path" "$launch_cmd"
+        printf '%q --launch %q' "$update_path" "codex"
         return
       fi
     fi
@@ -244,8 +240,6 @@ start_command() {
   if [[ "$r" == cdx && "$no_update" != true ]]; then
     # Match local startup: update before resume, never while attaching to an
     # existing session. An unavailable registry must not prevent work.
-    update_path="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/tproj-cli-update"
-    [[ -x "$update_path" ]] || update_path=$(resolve_cli tproj-cli-update)
     npm_path=$(resolve_cli npm)
     if [[ -n "$npm_path" && -n "$update_path" ]]; then
       printf '%q @openai/codex ' "$update_path"
@@ -261,7 +255,7 @@ start_command() {
     launch_cmd="$q resume --last || exec $q"
     if [[ -n "$update_path" ]]; then
       printf 'if [ -x %q ]; then %q --launch %q; else %s; fi' \
-        "$update_path" "$update_path" "$launch_cmd" "$launch_cmd"
+        "$update_path" "$update_path" 'codex resume --last || codex' "$launch_cmd"
       return 0
     fi
   fi

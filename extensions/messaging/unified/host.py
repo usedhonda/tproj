@@ -1440,13 +1440,22 @@ class Host:
             except (IdentityError, OSError):
                 self.delivery_status(ep['endpoint_id'], mid, 'endpoint_unavailable')
                 continue
-            if terminal_actor:
+            managed_tui = False
+            if ep['platform'] == 'cdx':
+                from tui_binding import relay_path
+                managed_tui = bool(relay_path(current.get('command', '')))
+            if terminal_actor or managed_tui:
                 from identity import observe_tui_native
+                if terminal_actor:
+                    expected = local_envelope['delivery_actor']['native_id']
+                else:
+                    markers = self.hub('diagnostic_identity', endpoint_ids=[ep['endpoint_id']]).get('endpoint_native', [])
+                    expected = markers[0]['native_id'] if len(markers) == 1 else None
                 try:
                     observed = observe_tui_native(ep)
                 except (IdentityError, OSError):
                     observed = {}
-                if observed.get('thread_id') != local_envelope['delivery_actor']['native_id']:
+                if not expected or observed.get('thread_id') != expected:
                     self.delivery_status(ep['endpoint_id'], mid, 'endpoint_unavailable')
                     continue
             cache_kind = 'cc-cache' if ep['platform'] == 'cc' else 'codex-cache'

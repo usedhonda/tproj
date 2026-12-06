@@ -588,17 +588,20 @@ def observe_tui_native(endpoint, *, sessions_root=None, inspect_process=_process
     # A shared daemon opens the rollout itself. Use the private TUI connection's
     # successful thread response, not the identifier in its launch command.
     try:
+        from .tui_binding import observe, relay_path
+    except ImportError:
+        from tui_binding import observe, relay_path
+    path = relay_path(before.get('command', ''))
+    if path:
         try:
-            from .tui_binding import observe
-        except ImportError:
-            from tui_binding import observe
-        bound = observe(endpoint, before, inspect_process=inspect_process)
-    except (OSError, ValueError, KeyError, IndexError, TypeError):
-        bound = None
-    if bound:
+            bound = observe(endpoint, path, inspect_process=inspect_process)
+        except (OSError, ValueError, KeyError, IndexError, TypeError):
+            bound = None
         after = dict(inspect_process(pid))
         if after.get('pid_start') != before.get('pid_start') or after.get('uid') != os.getuid():
             raise IdentityError('TUI process incarnation changed')
+        if not bound:
+            raise IdentityError('managed TUI native connection unverified')
         return dict(thread_id=bound)
     def files(process):
         result = subprocess.run(['lsof', '-n', '-P', '-p', str(process), '-Fn'],
@@ -710,7 +713,7 @@ def discover_tmux_endpoints(host_id: str, projects: Iterable[Mapping[str, Any]],
             # Bind the actual child instead, never its launcher wrapper.
             if executable in {'sh', 'bash', 'zsh', 'dash', 'fish', 'ksh', 'csh', 'tcsh'}:
                 continue
-            if any(Path(arg).name == 'tproj-cli-update' for arg in argv[:2]):
+            if any(Path(arg).name in ('tproj-cli-update', 'tui_binding.py') for arg in argv[:2]):
                 continue
             if info.get("uid") != os.getuid() or any(token in command for token in ("ssh ", "ssh-", "proxycommand")):
                 continue

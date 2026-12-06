@@ -56,21 +56,30 @@ class Binding:
             self.current = self.pending = None
 
 
-def observe(endpoint, process, *, inspect_process=_process_info):
+def relay_path(command):
+    """A launch argument can require proof; it cannot establish it."""
+    try:
+        argv = shlex.split(command)
+        if Path(argv[0]).name == 'codex':
+            uri = argv[argv.index('--remote') + 1]
+            if uri.startswith('unix:///tmp/tproj-tui-'):
+                return Path(uri.removeprefix('unix://'))
+    except (IndexError, ValueError):
+        return None
+
+
+def observe(endpoint, path, *, inspect_process=_process_info):
     """Ask only the owner-private relay launched with this live TUI."""
-    argv = shlex.split(process['command'])
-    if Path(argv[0]).name != 'codex' or '--remote' not in argv:
+    try:
+        target = private_socket(path)
+    except QueueError:
         return None
-    uri = argv[argv.index('--remote') + 1]
-    if not uri.startswith('unix:///tmp/tproj-tui-'):
-        return None
-    path = Path(uri.removeprefix('unix://'))
     directory = path.parent.lstat()
     if directory.st_uid != os.getuid() or not stat.S_ISDIR(directory.st_mode) or directory.st_mode & 0o077:
         return None
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
         connection.settimeout(0.5)
-        connection.connect(private_socket(path))
+        connection.connect(target)
         pid, uid = peer_credentials(connection)
         relay = inspect_process(pid)
         if (uid != os.getuid() or relay['uid'] != uid
@@ -114,7 +123,8 @@ def relay(upstream, directory, parent):
         if not active.acquire(blocking=False):
             return
         try:
-            with unix_connect(upstream, uri='ws://localhost', open_timeout=3, close_timeout=1, max_size=None) as server:
+            with unix_connect(private_socket(upstream), uri='ws://localhost', open_timeout=3,
+                              close_timeout=1, max_size=None) as server:
                 def forward(source, destination, observe_frame):
                     try:
                         for frame in source:
@@ -156,19 +166,23 @@ def relay(upstream, directory, parent):
 def launch(argv):
     """Use the existing Codex daemon when supported; ordinary CLI remains optional."""
     try:
-        if '--remote' in argv or '--no-daemon' in argv:
+        if any(arg in ('--remote', '--no-daemon') or arg.startswith('--remote=') for arg in argv[1:]):
             raise ValueError('explicit transport')
         version = json.loads(subprocess.check_output([argv[0], 'app-server', 'daemon', 'version'],
                                                      stderr=subprocess.DEVNULL, timeout=3))
-        upstream = private_socket(version['socketPath'])
+        upstream = version['socketPath']
         executable = Path(version['managedCodexPath'])
         if (version['cliVersion'] != version['managedCodexVersion']
                 or not executable.is_absolute() or executable.name != 'codex'
                 or not os.access(executable, os.X_OK)):
             raise ValueError('daemon has no matching native CLI')
         unix_connect = queue_client()
-        with unix_connect(upstream, uri='ws://localhost', open_timeout=1, close_timeout=.1):
-            pass  # Check reachability without subscribing to or changing a thread.
+        from websockets.exceptions import WebSocketException
+        try:
+            with unix_connect(private_socket(upstream), uri='ws://localhost', open_timeout=1, close_timeout=.1):
+                pass  # Check reachability without subscribing to or changing a thread.
+        except WebSocketException as exc:
+            raise QueueError('transport_unavailable') from exc
         directory = Path(tempfile.mkdtemp(prefix='tproj-tui-', dir='/tmp'))
         child = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), 'relay',
                                   upstream, str(directory), str(os.getpid())],

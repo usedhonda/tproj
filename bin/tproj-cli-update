@@ -2,6 +2,8 @@
 """Serialize startup global npm mutations and managed Codex launches."""
 import fcntl
 import os
+from pathlib import Path
+import shutil
 import subprocess
 import sys
 
@@ -44,6 +46,16 @@ def _launch(command):
     with _open_lock(path) as lock:
         fcntl.flock(lock, fcntl.LOCK_SH)
         os.set_inheritable(lock.fileno(), True)
+        binding = Path.home() / "lib/tproj-msg-unified/tui_binding.py"
+        executable = shutil.which("codex")
+        if binding.is_file() and executable:
+            # Local CLI, GUI, and remote panes run their native command here.
+            prefix = (
+                'tproj_python=$1 tproj_binding=$2 tproj_codex=$3; shift 3\n'
+                'codex() { "$tproj_python" "$tproj_binding" launch "$tproj_codex" "$@"; }\n'
+            )
+            os.execvp("sh", ["sh", "-c", prefix + command, "sh",
+                             sys.executable, str(binding), executable])
         os.execvp("sh", ["sh", "-c", command])
 
 

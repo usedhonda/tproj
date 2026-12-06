@@ -168,6 +168,18 @@ class RecipientRecoveryTest(unittest.TestCase):
         claimed = self.h.dispatch(dict(actor, op='claim', terminal_follow=True))['messages']
         self.assertIn(('reconnect', 'tui'), [(m['message_id'], m['recipient_endpoint']) for m in claimed])
 
+    def test_unselected_mailbox_survives_a_verified_conversations_reconnect(self):
+        self.h.db.execute("UPDATE endpoint_native SET native_id=? WHERE endpoint_id='app'", (OTHER,))
+        self.call('endpoint_retire', endpoint_id='tui', preserve_mailbox=True)
+        self.register('resumed', 'b', 'p:cdx', '%3')
+        self.assertEqual(self.send('reconnect')['state'], 'queued')
+        actor = dict(host_id='b', host_token='b-token', endpoint_id='resumed')
+        self.assertEqual(self.h.dispatch(dict(actor, op='claim', terminal_follow=True))['messages'], [])
+        self.attest('resumed', NATIVE)
+        with self.assertRaisesRegex(HubError, 'ambiguous'):
+            self.send('different-thread')
+        self.assertEqual(self.h.dispatch(dict(actor, op='claim', terminal_follow=True))['messages'], [])
+
     def test_restart_never_follows_other_native_or_ambiguous_or_stale_writer(self):
         self.call('recipient_select', target='project.cdx', candidate=self.candidate, expected_revision=0)
         self.h.dispatch(dict(op='endpoint_retire', host_id='b', host_token='b-token', endpoint_id='tui'))

@@ -198,10 +198,12 @@ if run reattach --path "$TMP/failing project" --role cc >/dev/null 2>&1; then ex
 [[ $(tm capture-pane -p -S - -t "$failed_pane") == *'fixture launch failed'* ]]
 [[ $(run stop --path "$TMP/failing project" --role cc) == stopped\|"$failed_session"\|- ]]
 
-# Explicit project enrollment must pass the normal resume command through the
-# binding helper without replacing the registered project or existing session.
-mkdir -p "$TMP/bound/.local" "$HOME/lib/tproj-msg-unified"
-touch "$TMP/bound/.local/tproj-codex-binding"
+# A new remote project uses the same managed Codex launch as local and GUI
+# sessions. No per-project enrollment is needed.
+mkdir -p "$TMP/bound" "$HOME/lib/tproj-msg-unified"
+sed -e "s|/tmp/tproj-codex-launch-|$TMP/launch-|g" \
+    -e "s|/tmp/tproj-cli-update-|$TMP/update-|g" \
+    "$ROOT/bin/tproj-cli-update" > "$TMP/bin/tproj-cli-update"
 cat > "$HOME/lib/tproj-msg-unified/tui_binding.py" <<'EOF'
 import os
 import pathlib

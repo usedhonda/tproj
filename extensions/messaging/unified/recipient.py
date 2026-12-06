@@ -101,13 +101,23 @@ def _selected_endpoint(h, host, key):
                 # reported its new conversation). A dead choice is no choice:
                 # route exactly like an unselected participant, which still
                 # refuses an ambiguous or stale target.
-                return h._endpoint_for_send(h._row('SELECT * FROM participants WHERE participant_id=?',
-                                                   (c['participant_id'],)))
+                fallback = h._endpoint_for_send(h._row('SELECT * FROM participants WHERE participant_id=?',
+                                                       (c['participant_id'],)))
+                if not _marker(h, fallback):
+                    raise HubError('endpoint_unavailable', 'recipient reconnect is not yet verified')
+                return fallback
             raise HubError('stale_session', 'selected recipient conversation ended; '
                            'choose one with tproj-msg recipient list/select')
         if successor is None:
             raise
         return successor
+
+
+def _reconnecting_terminal(h, endpoint, old):
+    return (endpoint['platform'] == 'cdx' and endpoint['pane']
+            and endpoint['host_id'] == old['host_id']
+            and endpoint['session'] == old['session']
+            and not _marker(h, endpoint))
 
 
 def new_message_recipient(h, participant):
@@ -125,6 +135,17 @@ def new_message_recipient(h, participant):
             return terminals[0]  # A stale surface does not erase this exact mailbox.
         if len(endpoints) == 1 and endpoints[0]['platform'] == 'cdx' and _marker(h, endpoints[0]):
             return endpoints[0]
+        if len(endpoints) == 2 and len(terminals) == 1:
+            app = next((row for row in endpoints if not row['pane']), None)
+            if app and app['platform'] == 'cdx' and h._now() - app['last_heartbeat'] <= 30:
+                previous = h._row('''SELECT e.* FROM endpoints e JOIN endpoint_native n USING(endpoint_id)
+                    JOIN endpoint_native a ON a.native_kind=n.native_kind AND a.native_id=n.native_id
+                    WHERE a.endpoint_id=? AND e.retired=1 AND e.platform='cdx'
+                      AND e.host_id=? AND e.participant_id=? AND e.session=? AND e.pane IS NOT NULL
+                    ORDER BY e.last_heartbeat DESC, e.endpoint_id LIMIT 1''',
+                    (app['endpoint_id'], app['host_id'], app['participant_id'], terminals[0]['session']))
+                if previous and _reconnecting_terminal(h, terminals[0], previous):
+                    return previous
         return h._endpoint_for_send(participant)
     try:
         return _selected_endpoint(h, participant['host_id'], pref['candidate'])
@@ -147,12 +168,12 @@ def new_message_recipient(h, participant):
             # caller on the selected native proves its mailbox still exists,
             # but does not prove that the new pane can present it.
             if (not old['retired'] or len(active) != 2 or len(unmatched) != 1
-                    or not unmatched[0]['pane'] or unmatched[0]['platform'] != 'cdx'
-                    or unmatched[0]['host_id'] != old['host_id'] or _marker(h, unmatched[0])
+                    or not _reconnecting_terminal(h, unmatched[0], old)
                     or not any(not row['pane'] and h._now() - row['last_heartbeat'] <= 30
                                and h._matching_native(row, old) for row in active)):
                 raise
-        elif unmatched:
+        elif unmatched and not (old['retired'] and len(active) == len(unmatched) == 1
+                                and _reconnecting_terminal(h, unmatched[0], old)):
             raise
         return old  # Explicitly selected native, temporarily without a presentation surface.
 

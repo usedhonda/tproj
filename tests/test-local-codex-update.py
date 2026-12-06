@@ -15,6 +15,15 @@ SOURCE = (ROOT / 'bin/tproj').read_text()
 
 
 class CodexStartupUpdate(unittest.TestCase):
+    def setUp(self):
+        isolated = tempfile.TemporaryDirectory()
+        self.addCleanup(isolated.cleanup)
+        self.helper = Path(isolated.name) / 'tproj-cli-update'
+        source = (ROOT / 'bin/tproj-cli-update').read_text()
+        self.helper.write_text(source.replace('/tmp/tproj-codex-launch-', isolated.name + '/launch-')
+                                     .replace('/tmp/tproj-cli-update-', isolated.name + '/update-'))
+        self.helper.chmod(0o755)
+
     @staticmethod
     def _write_inactive_ps(root):
         ps = root / 'ps'
@@ -104,7 +113,7 @@ class CodexStartupUpdate(unittest.TestCase):
                 setup = 'set -- --no-update\n' + option if skip else ''
                 program = defaults + '\n' + setup + '\nquoted_runtime_bin_path() { return 0; }\n' + helper
                 program += '\neval "$(with_codex_update_prefix \'codex resume --last\')"\n'
-                env = dict(os.environ, PATH=str(root) + ':' + str(ROOT / 'bin') + ':' + os.environ['PATH'], TRACE=str(trace), UPDATE_RC=str(fail_update))
+                env = dict(os.environ, PATH=str(root) + ':' + str(self.helper.parent) + ':' + str(ROOT / 'bin') + ':' + os.environ['PATH'], TRACE=str(trace), UPDATE_RC=str(fail_update))
                 result = subprocess.run(['bash', '-c', program], env=env, capture_output=True, text=True, timeout=5)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(trace.read_text().splitlines(), expected)
@@ -131,7 +140,7 @@ class CodexStartupUpdate(unittest.TestCase):
             self.assertNotIn('codesign -s - -f', (ROOT / 'bin/tproj').read_text())
 
     def test_codex_update_skips_when_active_or_unverifiable(self):
-        helper = str(ROOT / 'bin/tproj-cli-update')
+        helper = str(self.helper)
         for label, ps_body, ps_rc, expected_npm in [
             ('active', 'printf "codex\\n"\n', 0, 0),
             ('absent', 'printf "python\\n"\n', 0, 1),
@@ -175,7 +184,7 @@ class CodexStartupUpdate(unittest.TestCase):
             script = root / 'remote-launch.sh'
             script.write_text(program)
             result = subprocess.run(['bash', str(script)], env=dict(
-                os.environ, PATH=str(root) + ':' + str(ROOT / 'bin') + ':' + os.environ['PATH'],
+                os.environ, PATH=str(root) + ':' + str(self.helper.parent) + ':' + str(ROOT / 'bin') + ':' + os.environ['PATH'],
                 TRACE=str(trace)), capture_output=True, text=True, timeout=5)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(trace.read_text().splitlines(),
@@ -203,7 +212,7 @@ class CodexStartupUpdate(unittest.TestCase):
             npm.chmod(0o755)
             env = dict(os.environ, PATH=str(root) + ':' + os.environ['PATH'],
                        TRACE=str(trace), RELEASE=str(release), WAITING=str(waiting))
-            helper = str(ROOT / 'bin/tproj-cli-update')
+            helper = str(self.helper)
             first = subprocess.Popen([helper, '@openai/codex'], env=env)
             second = None
             try:
@@ -234,7 +243,7 @@ class CodexStartupUpdate(unittest.TestCase):
                     second.wait()
 
     def test_managed_launch_blocks_codex_update(self):
-        helper = str(ROOT / 'bin/tproj-cli-update')
+        helper = str(self.helper)
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             trace = root / 'trace'
@@ -276,7 +285,7 @@ class CodexStartupUpdate(unittest.TestCase):
                     launch.wait()
 
     def test_managed_launch_waits_for_active_codex_update(self):
-        helper = str(ROOT / 'bin/tproj-cli-update')
+        helper = str(self.helper)
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             trace = root / 'trace'
@@ -338,7 +347,7 @@ class CodexStartupUpdate(unittest.TestCase):
             sign.chmod(0o755)
             env = dict(os.environ, PATH=str(root) + ':' + os.environ['PATH'],
                        TRACE=str(trace), READY=str(root / 'ready'))
-            helper = str(ROOT / 'bin/tproj-cli-update')
+            helper = str(self.helper)
             first = subprocess.Popen([helper, '@openai/codex', str(sign)], env=env)
             try:
                 deadline = time.monotonic() + 5
