@@ -14,6 +14,50 @@ import identity
 
 
 class UnifiedHostIdentityTest(unittest.TestCase):
+    def test_draft_arriving_during_reservation_defers_without_paste(self):
+        from subprocess import CompletedProcess
+        from unittest.mock import patch
+        from hub import Hub, HubError
+
+        with tempfile.TemporaryDirectory() as tmp:
+            owner = 'host-a'
+            hub = Hub(Path(tmp)/'hub.db', {'host_id': owner, 'hosts': {owner: 'token'}, 'admin_token': 'admin'})
+            self.addCleanup(hub.close)
+            hub.dispatch(dict(op='directory_import', admin_token='admin', projects=[
+                dict(project_id='demo', alias='demo', host_id=owner, path=tmp)]))
+            h = host_mod.Host({'journal': str(Path(tmp)/'journal.db'), 'host_id': owner}, recover=False)
+            self.addCleanup(h.db.close)
+            captured = {}
+
+            def rpc(op, **args):
+                result = hub.dispatch(dict(args, op=op, host_id=owner, host_token='token'))
+                if op == 'defer_unwritten_terminal':
+                    captured.update(args)
+                return result
+
+            h.hub = rpc
+            ep = dict(endpoint_id='tui', participant_id='demo:cc', host_id=owner, session='s',
+                      pane='%4', pid=123, pid_start=11, runtime_id='tui', platform='cc')
+            ep.update(rpc('endpoint_register', **ep))
+            rpc('endpoint_register', **dict(ep, endpoint_id='sender', participant_id='demo:cdx',
+                                            pane='%5', platform='cdx'))
+            rpc('submit', message=dict(message_id='draft-race', sender_endpoint='sender',
+                                       target='demo.cc', body='fixture'))
+            h.endpoints = [ep]
+            h.refreshed = host_mod.time.monotonic()
+            with patch.object(identity, '_process_info', return_value={'pid_start': 11}), \
+                 patch.object(host_mod.subprocess, 'run', side_effect=[
+                     CompletedProcess([], 0), CompletedProcess([], 1)]) as commands:
+                h._deliver_endpoint(ep)
+            self.assertEqual([c.args[0][0] for c in commands.call_args_list], ['bash', 'bash'])
+            status = rpc('diagnose', message_id='draft-race', endpoint_id='tui')
+            self.assertEqual((status['state'], status['delivery_summary']['reason']),
+                             ('adapter_received', 'draft_protected'))
+            next_attempt = rpc('begin_present', message_id='draft-race', endpoint_id='tui', terminal_recheck=True)
+            with self.assertRaisesRegex(HubError, 'reservation already changed'):
+                rpc('defer_unwritten_terminal', **captured)
+            self.assertNotEqual(next_attempt['terminal_reservation'], captured['terminal_reservation'])
+
     def test_verified_relay_switch_rotates_route_without_moving_old_mail(self):
         from unittest.mock import patch
         from hub import Hub, HubError

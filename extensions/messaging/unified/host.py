@@ -147,7 +147,7 @@ class Host:
             self.db.commit()
 
     def mark_uncertain(self, message_id, reason):
-        if reason not in ('receipt_timeout','dispatch_error'):
+        if reason not in ('receipt_timeout','dispatch_error','adapter_interrupted'):
             raise ValueError('invalid uncertainty classification')
         self.db.execute("UPDATE deliveries SET state='uncertain' WHERE message_id=?", (message_id,))
         self.db.execute('INSERT OR REPLACE INTO delivery_diagnostics VALUES(?,?)',(message_id,reason))
@@ -1475,6 +1475,7 @@ class Host:
                 self.delivery_status(ep['endpoint_id'], mid, 'endpoint_unavailable')
                 continue
             managed_tui = False
+            expected = None
             if ep['platform'] == 'cdx':
                 from tui_binding import relay_path
                 managed_tui = bool(relay_path(current.get('command', '')))
@@ -1508,7 +1509,8 @@ class Host:
                     self.delivery_status(ep['endpoint_id'], mid, 'busy')
                     continue
             except (OSError, ValueError): pass
-            guard = subprocess.run(['bash', str(Path(__file__).with_name('terminal-guard.sh')), ep['pane']], capture_output=True, timeout=5)
+            guard_args = ['bash', str(Path(__file__).with_name('terminal-guard.sh')), ep['pane']]
+            guard = subprocess.run(guard_args, capture_output=True, timeout=5)
             if guard.returncode:
                 self.delivery_status(ep['endpoint_id'], mid, 'draft_protected')
                 continue
@@ -1516,11 +1518,39 @@ class Host:
             # immediately before terminal access prevents a cancel racing
             # with paste from being reported as successful.
             try:
-                gate = self.hub('begin_present', endpoint_id=ep['endpoint_id'], message_id=mid)
+                gate = self.hub('begin_present', endpoint_id=ep['endpoint_id'], message_id=mid,
+                                terminal_recheck=True)
             except HubError:
                 self.delivery_status(ep['endpoint_id'], mid, 'adapter_error')
                 continue
-            if isinstance(gate, dict) and gate.get('ok') is False:
+            if not isinstance(gate, dict) or gate.get('ok') is False:
+                continue
+            def still_bound():
+                process = _process_info(ep['pid'])
+                return (process['pid_start'] == ep['pid_start']
+                        and (expected is None or observe_tui_native(ep).get('thread_id') == expected))
+
+            # Reservation can wait on another process while the user types
+            # or changes threads. No terminal effect has happened yet.
+            defer_reason = None
+            try:
+                if not still_bound():
+                    defer_reason = 'endpoint_unavailable'
+                elif subprocess.run(guard_args, capture_output=True, timeout=5).returncode:
+                    defer_reason = 'draft_protected'
+            except (IdentityError, OSError, subprocess.SubprocessError):
+                defer_reason = 'endpoint_unavailable'
+            if defer_reason:
+                token = gate.get('terminal_reservation')
+                if token:
+                    try:
+                        self.hub('defer_unwritten_terminal', endpoint_id=ep['endpoint_id'],
+                                 incarnation=ep['incarnation'], message_id=mid,
+                                 terminal_reservation=token, reason=defer_reason)
+                    except HubError:
+                        self.mark_uncertain(mid, 'adapter_interrupted')
+                else:
+                    self.mark_uncertain(mid, 'adapter_interrupted')
                 continue
             # Resolve displayed sender from the hub, never from a stale local alias copy.
             sender = msg.get('sender_address') or msg['sender_endpoint']
@@ -1542,8 +1572,11 @@ class Host:
                 subprocess.run(['tmux', 'load-buffer', '-b', buffer, '-'], input=pasted.encode(), check=True, timeout=5, capture_output=True)
                 subprocess.run(['tmux', 'paste-buffer', '-p', '-d', '-b', buffer, '-t', ep['pane']], check=True, timeout=5, capture_output=True)
                 time.sleep(0.5)
+                if not still_bound():
+                    self.mark_uncertain(mid, 'dispatch_error')
+                    continue
                 subprocess.run(['tmux', 'send-keys', '-t', ep['pane'], 'Enter'], check=True, timeout=5, capture_output=True)
-            except (subprocess.SubprocessError, OSError):
+            except (IdentityError, subprocess.SubprocessError, OSError):
                 self.mark_uncertain(mid, 'dispatch_error')
 
 

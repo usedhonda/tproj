@@ -1165,6 +1165,7 @@ class Hub:
             self.db.execute("INSERT OR REPLACE INTO receipts(message_id,state,evidence,at) VALUES(?,?,?,?)",
                             (msg["message_id"], state, req.get("evidence"), self._now()))
             self.db.execute("UPDATE messages SET state=? WHERE message_id=?", (state, msg["message_id"]))
+            self.db.execute('DELETE FROM metadata WHERE key=?', ('terminal_reservation:' + msg['message_id'],))
             self._commit()
             return {"message_id": msg["message_id"], "state": state}
         except Exception:
@@ -1207,14 +1208,47 @@ class Hub:
             if native and owner:
                 key, value = self._actor_reservation(msg, ep, owner, req)
                 self.db.execute('INSERT INTO metadata(key,value) VALUES(?,?)', (key, value))
-            self._commit()
             result = {"message_id": msg["message_id"], "state": "dispatching"}
             if native:
                 result.update(content_hash=req["content_hash"], endpoint_id=ep["endpoint_id"],
                               incarnation=ep["incarnation"], native_kind=marker["native_kind"], native_id=marker["native_id"])
+            elif req.get('terminal_recheck') is True:
+                token = str(uuid.uuid4())
+                binding = json.dumps([host, ep['endpoint_id'], ep['incarnation'], token])
+                self.db.execute('INSERT INTO metadata(key,value) VALUES(?,?)',
+                                ('terminal_reservation:' + msg['message_id'], binding))
+                result['terminal_reservation'] = token
+            self._commit()
             return result
         except Exception:
             self._rollback(); raise
+
+    def defer_unwritten_terminal(self, req):
+        """Release only the exact adapter reservation that never touched the pane."""
+        host = self._auth(req)
+        mid, token, reason = (req.get(k) for k in ('message_id', 'terminal_reservation', 'reason'))
+        if (not isinstance(mid, str) or not isinstance(token, str)
+                or reason not in ('draft_protected', 'endpoint_unavailable')):
+            raise HubError('invalid_status', 'exact unwritten terminal reservation required')
+        key = 'terminal_reservation:' + mid
+        self._tx()
+        try:
+            msg = self._row('SELECT state FROM messages WHERE message_id=?', (mid,))
+            saved = self._row('SELECT value FROM metadata WHERE key=?', (key,))
+            expected = json.dumps([host, req.get('endpoint_id'), req.get('incarnation'), token])
+            if not msg or msg['state'] != 'dispatching' or not saved or saved[0] != expected:
+                raise HubError('presentation_unavailable', 'terminal reservation already changed')
+            self.db.execute("UPDATE messages SET state='adapter_received' WHERE message_id=?", (mid,))
+            evidence = json.dumps(dict(delivery_reason=reason, endpoint_id=req['endpoint_id'],
+                                       incarnation=req['incarnation']))
+            self.db.execute('INSERT OR REPLACE INTO receipts(message_id,state,evidence,at) VALUES(?,?,?,?)',
+                            (mid, 'adapter_received', evidence, self._now()))
+            self.db.execute('DELETE FROM metadata WHERE key=?', (key,))
+            self._commit()
+            return {'message_id': mid, 'state': 'adapter_received'}
+        except Exception:
+            self._rollback()
+            raise
 
     def cancel(self, req):
         """Cancel only before presentation starts; cancellation never stops a task."""
@@ -1429,6 +1463,7 @@ class Hub:
         self._auth(req)
         return {'capabilities': ['native_attest', 'native_continuity',
                                 'read_only_diagnose', 'diagnostic_identity', 'resource_exhausted', 'send_targets_v1',
+                                'native_terminal_switch_v1', 'terminal_unwritten_release_v1',
                                 'native_begin_present', 'native_pending', 'native_drain', 'native_handoff', recipient.CAPABILITY, 'recipient_native_continuity_v1', 'native_cc_v1'],
                 'native_runtime': {'hub_version': HUB_NATIVE_VERSION}, 'peers': {}}
 
@@ -1511,6 +1546,7 @@ class Hub:
         if op=="claim": return self.claim(req)
         if op=="receipt": return self.receipt(req)
         if op=="begin_present": return self.begin_present(req)
+        if op=="defer_unwritten_terminal": return self.defer_unwritten_terminal(req)
         if op=="native_begin_present": return self.begin_present(req, native=True)
         if op=="cancel": return self.cancel(req)
         if op=="delivery_status": return self.delivery_status(req)

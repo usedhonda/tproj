@@ -1737,6 +1737,11 @@ On a verified thread change within the same live process, the owner Hub
 publishes a new endpoint incarnation and retires the old one in one transaction.
 Existing message recipients, reply authorization and task bindings stay with
 their original native conversation.
+Legacy terminal delivery rechecks the live conversation and draft after the
+Hub reserves presentation. If nothing reached the pane, the exact reservation
+can return to waiting. Once terminal I/O has started, a failure remains
+uncertain until the original ID is reconciled. A desktop draft and terminal
+paste are independent inputs; this recheck is not atomic native presentation.
 Unavailable relay initialization leaves ordinary Codex startup available.
 New submissions can wait during a reconnect without a recipient preference
 when the owner can match the single managed caller to a previously verified
