@@ -447,6 +447,9 @@ class UnifiedIdentityTest(unittest.TestCase):
         found = identity.discover_tmux_endpoints('host-a', self.projects,
             panes=lambda: [pane], descendants=lambda pid: [11], inspect_process=processes.__getitem__)
         self.assertEqual([item['pid'] for item in found], [11])
+        processes[10]['command'] = 'python3 /usr/local/bin/tproj-cli-update @openai/codex'
+        self.assertEqual(identity.discover_tmux_endpoints('host-a', self.projects,
+            panes=lambda: [pane], descendants=lambda pid: [], inspect_process=processes.__getitem__), [])
 
     def test_tmux_fallback_requires_live_agent_descendant_and_deduplicates_registry(self):
         panes = lambda: [

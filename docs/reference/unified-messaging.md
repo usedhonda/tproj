@@ -149,6 +149,11 @@ Normal restart therefore needs no repeated select or historical-read grant.
 A live selected process with a stale heartbeat is not inferred dead. Different
 natives, missing native proof, and multiple unretired same-surface writers do not
 inherit the route. An app-server is not substituted for a selected TUI.
+The Host refresh excludes CLI updater processes. If an old pane endpoint is
+now an observed shell launcher and its registered direct child owns the same
+pane and role, the owner Hub can discard the old incarnation only while it
+has neither a native attestation nor a message row. Refresh never rewrites
+message addresses or chooses between unattested terminal and server surfaces.
 When the selected incarnation is retired and has no such successor (the selected
 conversation ended, for example after a Codex `/clear`), new messages resolve to
 the participant's only freshly owner-observed TUI candidate. With no observed

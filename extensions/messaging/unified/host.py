@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import secrets
 import re
+import shlex
 import sys
 import socket
 import sqlite3
@@ -22,7 +23,7 @@ from identity import (IdentityError, adopt_native_conversation, bind_caller, dis
 from protocol import HubError, success, failure, resource_error, NATIVE_CONTEXT_LIMIT
 from receipt import normalize_prompt, codex_transcript_presented
 
-HOST_BACKEND_VERSION = 14
+HOST_BACKEND_VERSION = 15
 WIRE_LIMIT = 262144
 
 
@@ -351,6 +352,24 @@ class Host:
                   and str(current['pid_start']) != str(ep.get('pid_start'))):
                 absent = True
                 proof.update(reason='pid_start_changed', observed_pid_start=current['pid_start'])
+            if (not absent and current and ep.get('pane') and current.get('uid') == os.getuid()
+                    and str(current.get('pid_start')) == str(ep.get('pid_start'))):
+                try:
+                    argv = shlex.split(current.get('command', ''))
+                    if len(argv) > 2 and Path(argv[0]).name in {'sh', 'bash', 'zsh'} and argv[1] == '-c':
+                        for candidate in discovered:
+                            if not all(candidate.get(k) == ep.get(k) for k in
+                                       ('host_id', 'participant_id', 'platform', 'session', 'pane')):
+                                continue
+                            child = _process_info(int(candidate['pid']))
+                            if (child.get('ppid') == int(ep['pid']) and child.get('uid') == os.getuid()
+                                    and str(child.get('pid_start')) == str(candidate['pid_start'])):
+                                self.hub('endpoint_discard_launcher', endpoint_id=ep['endpoint_id'],
+                                         incarnation=ep['incarnation'])
+                                break
+                        continue
+                except (HubError, IdentityError, OSError, ValueError, KeyError, TypeError):
+                    continue
             if absent:
                 try:
                     if self._handoff_dead_native(ep, discovered, proof):

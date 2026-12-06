@@ -83,6 +83,18 @@ class HubTest(unittest.TestCase):
         return self.h.dispatch(dict(op='native_attest', host_id=host, host_token='t'+host,
                                     endpoint_id=endpoint, native_kind='thread_id', native_id=native))
 
+    def test_discard_launcher_leaves_accepted_messages_untouched(self):
+        req = dict(op='endpoint_discard_launcher', host_id='b', host_token='tb',
+                   endpoint_id='eb', incarnation=self.h._row("SELECT incarnation FROM endpoints WHERE endpoint_id='eb'")['incarnation'])
+        self.send('already-accepted')
+        before = dict(self.h._row("SELECT * FROM messages WHERE message_id='already-accepted'"))
+        with self.assertRaises(HubError):
+            self.h.dispatch(req)
+        self.assertEqual(dict(self.h._row("SELECT * FROM messages WHERE message_id='already-accepted'")), before)
+        unused = self.reg('b', 'tb', 'unused', 'p:cdx', 8)
+        self.assertEqual(self.h.dispatch(dict(req, endpoint_id='unused', incarnation=unused['incarnation'])),
+                         {'retired': 'unused'})
+
     def test_sqlite_full_never_acknowledges_uncommitted_admission(self):
         import sqlite3
         import threading

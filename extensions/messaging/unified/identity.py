@@ -687,12 +687,15 @@ def discover_tmux_endpoints(host_id: str, projects: Iterable[Mapping[str, Any]],
                 continue
             command = str(info.get("command", "")).lower()
             try:
-                executable = Path(shlex.split(command)[0]).name
+                argv = shlex.split(command)
+                executable = Path(argv[0]).name
             except (ValueError, IndexError):
                 continue
             # A shell's -c argument can mention the agent without being one.
             # Bind the actual child instead, never its launcher wrapper.
             if executable in {'sh', 'bash', 'zsh', 'dash', 'fish', 'ksh', 'csh', 'tcsh'}:
+                continue
+            if any(Path(arg).name == 'tproj-cli-update' for arg in argv[:2]):
                 continue
             if info.get("uid") != os.getuid() or any(token in command for token in ("ssh ", "ssh-", "proxycommand")):
                 continue

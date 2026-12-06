@@ -14,6 +14,32 @@ import identity
 
 
 class UnifiedHostIdentityTest(unittest.TestCase):
+    def test_refresh_discards_verified_launcher_of_discovered_pane(self):
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as tmp:
+            h = host_mod.Host({'journal': str(Path(tmp)/'journal.db'), 'host_id': 'host-a'}, recover=False)
+            old = dict(endpoint_id='launcher', incarnation='old', host_id='host-a', participant_id='demo:cdx',
+                       platform='cdx', session='demo', pane='%1', pid=101, pid_start=11, retired=0, project_path=tmp)
+            new = dict(old, endpoint_id='agent', pid=102, pid_start=12)
+            processes = {101: dict(ppid=1, pid_start=11, uid=os.getuid(), command='sh -c codex'),
+                         102: dict(ppid=101, pid_start=12, uid=os.getuid(), command='codex')}
+            calls = []
+            def hub(op, **args):
+                calls.append((op, args))
+                if op == 'directory_list': return {'projects': []}
+                if op == 'endpoints_list': return {'endpoints': [old]}
+                if op == 'endpoint_register': return {'endpoint_id': 'agent', 'incarnation': 'new'}
+                return {}
+            h.hub = hub
+            with patch.object(host_mod, 'discover_endpoints', return_value=[]), \
+                 patch.object(host_mod, 'discover_tmux_endpoints', return_value=[new]), \
+                 patch.object(host_mod, 'same_live_process_family', return_value=False), \
+                 patch.object(identity, '_process_info', side_effect=processes.__getitem__):
+                h.refresh()
+            self.assertIn(('endpoint_discard_launcher', {'endpoint_id': 'launcher', 'incarnation': 'old'}), calls)
+            self.assertEqual([e['endpoint_id'] for e in h.endpoints], ['agent'])
+            h.db.close()
+
     def test_retired_candidate_does_not_block_other_live_discovery(self):
         from unittest.mock import patch
         with tempfile.TemporaryDirectory() as tmp:

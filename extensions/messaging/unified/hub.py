@@ -1428,6 +1428,22 @@ class Hub:
         if op=="native_attest": return self.attest_native(req)
         if op=="native_handoff": return self._handoff_native_delivery(req, dead_owner=req.get('dead_owner'))
         if op=="endpoint_register": return self.register(req)
+        if op=="endpoint_discard_launcher":
+            host = self._auth(req)
+            self._tx()
+            try:
+                ep = self._host_endpoint(host, req['endpoint_id'])
+                key = ep['endpoint_id']
+                if (not ep['pane'] or ep['incarnation'] != req.get('incarnation')
+                        or self._row('SELECT 1 FROM endpoint_native WHERE endpoint_id=?', (key,))
+                        or self._row('SELECT 1 FROM messages WHERE sender_endpoint=? OR recipient_endpoint=?', (key, key))):
+                    raise HubError('stale_session', 'launcher retirement requires an unused endpoint incarnation')
+                self.db.execute('UPDATE endpoints SET retired=1 WHERE endpoint_id=?', (key,))
+                self._commit()
+                return {'retired': key}
+            except Exception:
+                self._rollback()
+                raise
         if op=="endpoint_retire":
             host = self._auth(req)
             self._tx()
