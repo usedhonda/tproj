@@ -1,0 +1,199 @@
+"""Observe the native thread acknowledged on one private Codex TUI connection."""
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+import shlex
+import socket
+import stat
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from http import HTTPStatus
+
+try:
+    from .identity import IdentityError, _canonical, _NATIVE_THREAD_ID, _process_info, peer_credentials
+    from .native_queue import QueueError, private_socket, queue_client
+except ImportError:
+    from identity import IdentityError, _canonical, _NATIVE_THREAD_ID, _process_info, peer_credentials
+    from native_queue import QueueError, private_socket, queue_client
+
+
+class Binding:
+    """Invalidate before forwarding an operation that can replace the active thread."""
+
+    def __init__(self):
+        self.current = None
+        self.pending = None
+        self.lock = threading.Lock()
+
+    def request(self, value):
+        method = value.get('method')
+        with self.lock:
+            if method in ('thread/start', 'thread/resume', 'thread/fork'):
+                self.current = None
+                self.pending = value.get('id')
+            elif method == 'thread/unsubscribe':
+                self.current = self.pending = None
+
+    def response(self, value):
+        with self.lock:
+            if self.pending is None or value.get('id') != self.pending or 'method' in value:
+                return
+            self.pending = None
+            result = value.get('result')
+            thread = result.get('thread') if isinstance(result, dict) else None
+            if (isinstance(thread, dict) and 'error' not in value
+                    and isinstance(thread.get('id'), str) and _NATIVE_THREAD_ID.fullmatch(thread['id'])
+                    and isinstance(thread.get('cwd'), str) and Path(thread['cwd']).is_absolute()):
+                self.current = {'thread_id': thread['id'], 'cwd': thread['cwd']}
+
+    def clear(self):
+        with self.lock:
+            self.current = self.pending = None
+
+
+def observe(endpoint, process, *, inspect_process=_process_info):
+    """Ask only the owner-private relay launched with this live TUI."""
+    argv = shlex.split(process['command'])
+    if Path(argv[0]).name != 'codex' or '--remote' not in argv:
+        return None
+    uri = argv[argv.index('--remote') + 1]
+    if not uri.startswith('unix:///tmp/tproj-tui-'):
+        return None
+    path = Path(uri.removeprefix('unix://'))
+    directory = path.parent.lstat()
+    if directory.st_uid != os.getuid() or not stat.S_ISDIR(directory.st_mode) or directory.st_mode & 0o077:
+        return None
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
+        connection.settimeout(0.5)
+        connection.connect(private_socket(path))
+        pid, uid = peer_credentials(connection)
+        relay = inspect_process(pid)
+        if (uid != os.getuid() or relay['uid'] != uid
+                or Path(__file__).resolve() not in map(Path, shlex.split(relay['command'])[:2])
+                or relay['ppid'] != int(endpoint['pid'])):
+            return None
+        connection.sendall(b'GET /tproj-binding HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n')
+        with connection.makefile('rb') as result:
+            reply = result.read(8193)
+    if len(reply) > 8192 or not reply.startswith(b'HTTP/1.1 200 '):
+        return None
+    value = json.loads(reply.split(b'\r\n\r\n', 1)[1])
+    if (not isinstance(value, dict) or value.get('pid') != int(endpoint['pid'])
+            or not value.get('cwd') or _canonical(value['cwd']) != _canonical(endpoint['project_path'])
+            or not isinstance(value.get('thread_id'), str) or not _NATIVE_THREAD_ID.fullmatch(value['thread_id'])):
+        return None
+    return value['thread_id']
+
+
+def relay(upstream, directory, parent):
+    os.umask(0o077)
+    unix_connect = queue_client()
+    from websockets.sync.server import unix_serve
+
+    active = threading.Lock()
+    binding = Binding()
+
+    def process_request(connection, request):
+        pid, uid = peer_credentials(connection.socket)
+        if uid != os.getuid():
+            return connection.respond(HTTPStatus.FORBIDDEN, 'Forbidden')
+        if request.path == '/tproj-binding':
+            with binding.lock:
+                result = dict(binding.current, pid=parent) if binding.current else {}
+            return connection.respond(HTTPStatus.OK, json.dumps(result))
+        if pid != parent:
+            return connection.respond(HTTPStatus.FORBIDDEN, 'Forbidden')
+        return None
+
+    def handle(client):
+        if not active.acquire(blocking=False):
+            return
+        try:
+            with unix_connect(upstream, uri='ws://localhost', open_timeout=3, close_timeout=1, max_size=None) as server:
+                def forward(source, destination, observe_frame):
+                    try:
+                        for frame in source:
+                            try:
+                                value = json.loads(frame)
+                            except (ValueError, UnicodeError):
+                                value = None
+                            if isinstance(value, dict):
+                                observe_frame(value)
+                            destination.send(frame)
+                    finally:
+                        binding.clear()
+                        destination.close()
+
+                outbound = threading.Thread(target=forward, args=(client, server, binding.request), daemon=True)
+                outbound.start()
+                try:
+                    forward(server, client, binding.response)
+                finally:
+                    outbound.join(2)
+        finally:
+            binding.clear()
+            active.release()
+
+    path = directory / 'rpc'
+    try:
+        with unix_serve(handle, str(path), process_request=process_request, max_size=None,
+                        close_timeout=1) as listener:
+            worker = threading.Thread(target=listener.serve_forever, daemon=True)
+            worker.start()
+            while os.getppid() == parent:
+                time.sleep(1)
+            listener.shutdown()
+    finally:
+        path.unlink(missing_ok=True)
+        directory.rmdir()
+
+
+def launch(argv):
+    """Use the existing Codex daemon when supported; ordinary CLI remains optional."""
+    try:
+        if '--remote' in argv or '--no-daemon' in argv:
+            raise ValueError('explicit transport')
+        version = json.loads(subprocess.check_output([argv[0], 'app-server', 'daemon', 'version'],
+                                                     stderr=subprocess.DEVNULL, timeout=3))
+        upstream = private_socket(version['socketPath'])
+        executable = Path(version['managedCodexPath'])
+        if (version['cliVersion'] != version['managedCodexVersion']
+                or not executable.is_absolute() or executable.name != 'codex'
+                or not os.access(executable, os.X_OK)):
+            raise ValueError('daemon has no matching native CLI')
+        unix_connect = queue_client()
+        with unix_connect(upstream, uri='ws://localhost', open_timeout=1, close_timeout=.1):
+            pass  # Check reachability without subscribing to or changing a thread.
+        directory = Path(tempfile.mkdtemp(prefix='tproj-tui-', dir='/tmp'))
+        child = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), 'relay',
+                                  upstream, str(directory), str(os.getpid())],
+                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        deadline = time.monotonic() + 3
+        path = directory / 'rpc'
+        while child.poll() is None and time.monotonic() < deadline:
+            if path.is_socket():
+                argv = [str(executable), *argv[1:], '--remote', 'unix://' + str(path)]
+                break
+            time.sleep(.04)
+        else:
+            if child.poll() is None:
+                child.terminate()
+                child.wait(timeout=1)
+            path.unlink(missing_ok=True)
+            if directory.exists():
+                directory.rmdir()
+    except (OSError, ValueError, KeyError, TypeError, QueueError, subprocess.SubprocessError):
+        pass
+    os.execvp(argv[0], argv)
+
+
+if __name__ == '__main__':
+    if sys.argv[1] == 'relay':
+        relay(sys.argv[2], Path(sys.argv[3]), int(sys.argv[4]))
+    elif sys.argv[1] == 'launch':
+        launch(sys.argv[2:])

@@ -1723,6 +1723,16 @@ verified transcript header before asking the Hub to reuse the mailbox's
 existing kind label. A caller-supplied matching UUID cannot establish that
 continuity.
 
+For a remote Codex project using the owner-local `.local/tproj-codex-binding`
+opt-in, the TUI connects to its existing daemon through a private Unix relay.
+The relay uses the kernel peer PID to match the launched TUI. Only a successful
+thread open on that connection yields a live thread and project observation.
+The observation is cleared before a thread switch, on unsubscribe and when
+the connection closes. This affects terminal routing evidence only. The Host
+still verifies the native rollout header for a new attestation, and legacy
+terminal delivery still checks the current thread, draft and reservation gates.
+Unavailable relay initialization leaves ordinary Codex startup available.
+
 The original recipient and immutable native attestation name the mailbox.
 Replies to a managed server prefer its unique, verified same-native terminal.
 If the terminal is absent, an exact reply can wait in the mailbox. A death

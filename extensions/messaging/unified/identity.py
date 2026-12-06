@@ -570,7 +570,7 @@ def native_storage_status():
 
 def observe_tui_native(endpoint, *, sessions_root=None, inspect_process=_process_info,
                        descendants=_process_descendants, open_files=None):
-    """Correlate an existing TUI's open rollout, never its argv's resume hint.
+    """Correlate an existing TUI's app-server binding or open rollout.
 
     Called only for explicit recipient management, not every discovery tick.
     No process environment or transcript body is read.
@@ -585,6 +585,21 @@ def observe_tui_native(endpoint, *, sessions_root=None, inspect_process=_process
     if (before.get('uid') != os.getuid()
             or str(before.get('pid_start')) != str(endpoint.get('pid_start'))):
         raise IdentityError('TUI process incarnation changed')
+    # A shared daemon opens the rollout itself. Use the private TUI connection's
+    # successful thread response, not the identifier in its launch command.
+    try:
+        try:
+            from .tui_binding import observe
+        except ImportError:
+            from tui_binding import observe
+        bound = observe(endpoint, before, inspect_process=inspect_process)
+    except (OSError, ValueError, KeyError, IndexError, TypeError):
+        bound = None
+    if bound:
+        after = dict(inspect_process(pid))
+        if after.get('pid_start') != before.get('pid_start') or after.get('uid') != os.getuid():
+            raise IdentityError('TUI process incarnation changed')
+        return dict(thread_id=bound)
     def files(process):
         result = subprocess.run(['lsof', '-n', '-P', '-p', str(process), '-Fn'],
                                 capture_output=True, text=True, timeout=5)

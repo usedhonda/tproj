@@ -222,6 +222,12 @@ start_command() {
   # is unreadable in the server's context. Check from inside that context.
   printf 'cd %q || { printf "tproj: remote workspace directory is inaccessible\\n" >&2; exit 1; }; ' "$p"
   q=$(printf '%q' "$c")
+  if [[ "$r" == cdx && -f "$p/.local/tproj-codex-binding" && -f "$HOME/lib/tproj-msg-unified/tui_binding.py" ]]; then
+    local binding_python
+    if binding_python=$(resolve_cli python3) && [[ -n "$binding_python" ]]; then
+      printf -v q '%q %q launch %q' "$binding_python" "$HOME/lib/tproj-msg-unified/tui_binding.py" "$c"
+    fi
+  fi
   if [[ "$fresh" == true ]]; then
     launch_cmd="exec $q"
     if [[ "$r" == cdx ]]; then

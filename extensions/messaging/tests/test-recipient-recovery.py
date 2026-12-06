@@ -12,9 +12,32 @@ import uuid
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 from extensions.messaging.unified.hub import Hub, HubError
 from extensions.messaging.unified.identity import observe_tui_native, IdentityError
+from extensions.messaging.unified.tui_binding import Binding
 
 NATIVE = '00000000-0000-4000-8000-000000000001'
 OTHER = '00000000-0000-4000-8000-000000000002'
+
+
+class SharedTuiBindingTest(unittest.TestCase):
+    def test_only_current_successful_thread_open_establishes_binding(self):
+        binding = Binding()
+        original = {'id': NATIVE, 'cwd': '/project'}
+        successor = {'id': OTHER, 'cwd': '/project'}
+        binding.request({'id': 1, 'method': 'thread/read'})
+        binding.response({'id': 1, 'result': {'thread': original}})
+        self.assertIsNone(binding.current)
+        binding.request({'id': 2, 'method': 'thread/resume'})
+        binding.response({'id': 2, 'result': {'thread': original}})
+        self.assertEqual(binding.current['thread_id'], NATIVE)
+        binding.request({'id': 3, 'method': 'thread/fork'})
+        binding.request({'id': 4, 'method': 'thread/resume'})
+        binding.response({'id': 3, 'result': {'thread': successor}})
+        self.assertIsNone(binding.current)
+        binding.response({'id': 4, 'result': {'thread': successor}})
+        self.assertEqual(binding.current['thread_id'], OTHER)
+        binding.clear()
+        binding.response({'id': 4, 'result': {'thread': successor}})
+        self.assertIsNone(binding.current)
 
 
 class RecipientRecoveryTest(unittest.TestCase):

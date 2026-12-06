@@ -197,4 +197,24 @@ done
 if run reattach --path "$TMP/failing project" --role cc >/dev/null 2>&1; then exit 1; fi
 [[ $(tm capture-pane -p -S - -t "$failed_pane") == *'fixture launch failed'* ]]
 [[ $(run stop --path "$TMP/failing project" --role cc) == stopped\|"$failed_session"\|- ]]
+
+# Explicit project enrollment must pass the normal resume command through the
+# binding helper without replacing the registered project or existing session.
+mkdir -p "$TMP/bound/.local" "$HOME/lib/tproj-msg-unified"
+touch "$TMP/bound/.local/tproj-codex-binding"
+cat > "$HOME/lib/tproj-msg-unified/tui_binding.py" <<'EOF'
+import os
+import pathlib
+import sys
+
+assert sys.argv[1] == "launch"
+pathlib.Path("observed-launch").write_text(" ".join(sys.argv[3:]))
+os.execv(sys.argv[2], sys.argv[2:])
+EOF
+run ensure --path "$TMP/bound" --role cdx >/dev/null
+for attempt in 1 2 3 4 5 6 7 8 9 10; do
+  [[ -s "$TMP/bound/observed-launch" ]] && break
+  sleep 0.1
+done
+[[ $(cat "$TMP/bound/observed-launch") == 'resume --last' ]]
 printf 'PASS  remote host role sessions and live separation\n'
