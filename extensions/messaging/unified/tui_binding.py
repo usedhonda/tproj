@@ -30,6 +30,7 @@ class Binding:
         self.pending = None
         self.previous = None
         self.pending_thread = None
+        self.pending_temporary = False
         self.lock = threading.Lock()
 
     def request(self, value):
@@ -42,6 +43,11 @@ class Binding:
                 self.current = None
                 self.pending = value.get('id')
                 self.pending_thread = thread_id
+                prefix = 'temporary-structured-'
+                self.pending_temporary = (method == 'thread/start' and isinstance(params, dict)
+                                          and params.get('ephemeral') is True
+                                          and isinstance(self.pending, str) and self.pending.startswith(prefix)
+                                          and bool(_NATIVE_THREAD_ID.fullmatch(self.pending[len(prefix):])))
             elif method == 'thread/unsubscribe':
                 if self.current and self.current['thread_id'] == thread_id:
                     self.current = None
@@ -56,6 +62,7 @@ class Binding:
                 return
             self.pending = None
             self.pending_thread = None
+            temporary, self.pending_temporary = self.pending_temporary, False
             previous, self.previous = self.previous, None
             error = value.get('error')
             if isinstance(error, dict) and error.get('code') == -32602 and 'result' not in value:
@@ -68,7 +75,13 @@ class Binding:
             if (isinstance(thread, dict) and 'error' not in value
                     and isinstance(thread.get('id'), str) and _NATIVE_THREAD_ID.fullmatch(thread['id'])
                     and isinstance(thread.get('cwd'), str) and Path(thread['cwd']).is_absolute()):
-                self.current = {'thread_id': thread['id'], 'cwd': thread['cwd']}
+                if not temporary:
+                    self.current = {'thread_id': thread['id'], 'cwd': thread['cwd']}
+                elif (thread.get('ephemeral') is True and previous
+                        and previous['thread_id'] != thread['id']):
+                    # The TUI opens an auxiliary thread for structured work
+                    # (e.g. title generation), then unsubscribes from it.
+                    self.current = previous
 
     def clear(self):
         with self.lock:
@@ -76,6 +89,7 @@ class Binding:
 
     def _clear(self):
         self.current = self.pending = self.previous = self.pending_thread = None
+        self.pending_temporary = False
 
 
 def relay_path(command):

@@ -1749,7 +1749,10 @@ thread open on that connection yields a live thread and project observation.
 The observation is cleared before a thread switch, on unsubscribe and when
 the connection closes. Unsubscribe for another thread keeps the active
 observation. An explicit invalid-parameters response can restore the previous
-observation; an uncertain switch requires a new verified thread open. The Host
+observation. The Codex TUI's `temporary-structured` thread start for background
+work restores the previous binding only when the exact response confirms a
+distinct ephemeral thread. That temporary thread never becomes the MSG target.
+An uncertain switch requires a new verified thread open. The Host
 still verifies the native rollout header for a new attestation, and legacy
 terminal delivery still checks the current thread, draft and reservation gates.
 On a verified thread change within the same live process, the owner Hub

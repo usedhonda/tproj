@@ -19,6 +19,28 @@ OTHER = '00000000-0000-4000-8000-000000000002'
 
 
 class SharedTuiBindingTest(unittest.TestCase):
+    def test_structured_background_open_and_unsubscribe_preserve_foreground(self):
+        binding = Binding()
+        original = {'id': NATIVE, 'cwd': '/project', 'ephemeral': False}
+        temporary = {'id': OTHER, 'cwd': '/project', 'ephemeral': True}
+        request = {'method': 'thread/start', 'id': 'temporary-structured-' + OTHER,
+                   'params': {'ephemeral': True}}
+        binding.request({'id': 1, 'method': 'thread/resume'})
+        binding.response({'id': 1, 'result': {'thread': original}})
+        binding.request(request)
+        self.assertIsNone(binding.current)
+        binding.response({'id': request['id'], 'result': {'thread': temporary}})
+        binding.request({'id': 2, 'method': 'thread/unsubscribe', 'params': {'threadId': OTHER}})
+        self.assertEqual(binding.current['thread_id'], NATIVE)
+
+        binding.request(request)
+        binding.response({'id': request['id'], 'result': {'thread': dict(temporary, ephemeral=False)}})
+        self.assertIsNone(binding.current)
+        # A genuine conversation open still changes the binding.
+        binding.request({'id': 3, 'method': 'thread/start', 'params': {'ephemeral': False}})
+        binding.response({'id': 3, 'result': {'thread': dict(temporary, ephemeral=False)}})
+        self.assertEqual(binding.current['thread_id'], OTHER)
+
     def test_only_current_successful_thread_open_establishes_binding(self):
         binding = Binding()
         original = {'id': NATIVE, 'cwd': '/project'}
