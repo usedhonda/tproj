@@ -247,6 +247,10 @@ def main(argv: list[str] | None = None) -> int:
                     state = row['state']
                     if row.get('presentation') == 'waiting_for_conversation_consumer':
                         state += ' (waiting for recipient)'
+                    elif row.get('presentation') == 'native_consumer_required':
+                        state += ' (native recipient required)'
+                    elif row.get('presentation') == 'conversation_unverified':
+                        state += ' (conversation unverified)'
                     fields = [row['address'], row.get('entity_type', row.get('kind', '?')),
                               row.get('project') or '-', row.get('harness') or '?',
                               (row.get('model') or 'unknown') +

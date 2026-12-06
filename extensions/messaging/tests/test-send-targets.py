@@ -51,6 +51,8 @@ class SendTargetsTest(unittest.TestCase):
         rows = self.rows(authorized_targets=['a.cdx', 'b.cc'])
         self.assertEqual(set(rows), {'a.cdx', 'b.cc'})
         self.assertTrue(all(r['available'] for r in rows.values()))
+        self.assertEqual(rows['a.cdx']['presentation'], 'conversation_unverified')
+        self.assertNotIn('presentation', rows['b.cc'])
         self.assertEqual([h.db.total_changes for h in (a, b)], before)
         self.assertEqual(self.calls[0][1:3], ('target_directory', 3))
         self.assertEqual(self.calls[0][3]['addresses'], ['a.cdx', 'b.cc'])

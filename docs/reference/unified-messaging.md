@@ -1743,6 +1743,9 @@ can return to waiting. Once terminal I/O has started, a failure remains
 uncertain until the original ID is reconciled. A desktop draft and terminal
 paste are independent inputs; this recheck is not atomic native presentation.
 Unavailable relay initialization leaves ordinary Codex startup available.
+Runtime setup and status report whether the relay library can load. This is
+dependency evidence only. The target directory separately annotates Codex
+admission when a terminal conversation has no owner attestation yet.
 New submissions can wait during a reconnect without a recipient preference
 when the owner can match the single managed caller to a previously verified
 terminal in the same tmux session. A competing attested thread stays ambiguous.

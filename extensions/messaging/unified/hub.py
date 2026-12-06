@@ -523,6 +523,8 @@ class Hub:
                     row['presentation'] = 'waiting_for_conversation_consumer'
                 elif endpoint['platform'] == 'cdx' and not endpoint['pane']:
                     row['presentation'] = 'native_consumer_required'
+                elif endpoint['platform'] == 'cdx' and not recipient._marker(self, endpoint):
+                    row['presentation'] = 'conversation_unverified'
             except HubError as exc:
                 known = {'unknown_target', 'no_recipient', 'ambiguous_target',
                          'endpoint_unavailable', 'identity_rejected', 'maintenance'}

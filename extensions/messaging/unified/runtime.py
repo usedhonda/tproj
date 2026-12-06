@@ -423,7 +423,9 @@ def setup(home: Path | None = None, refresh: bool = False, dry_run: bool = False
     activation = _activate(home, manifests, any(changed_flags), no_start, dry_run)
     if any(item.startswith('unavailable:') for item in activation):
         raise RuntimeError('Local messaging service could not start; inspect the user LaunchAgent logs')
-    return {"host_id": host_id, "changed": sum(changed_flags), "projects": len(projects), "socket": str(socket), "dry_run": dry_run, "activation": activation}
+    return {"host_id": host_id, "changed": sum(changed_flags), "projects": len(projects), "socket": str(socket),
+            "dry_run": dry_run, "activation": activation,
+            "native_terminal_relay_dependency": _relay_dependency()}
 
 
 def _admin_hub(home: Path):
@@ -459,10 +461,25 @@ def reconcile(home: Path, apply: bool = False) -> list[dict[str, str]]:
     return found
 
 
+def _relay_dependency() -> str:
+    try:
+        from .native_queue import QueueError, queue_client
+    except ImportError:
+        from native_queue import QueueError, queue_client
+    try:
+        queue_client()
+    except QueueError as exc:
+        return str(exc)
+    return 'available'
+
+
 def status(home: Path | None = None) -> dict[str, Any]:
     home = home or Path.home(); config_dir = home / ".config/tproj"
     hub = _read_json(config_dir / "msg-hub.json"); host = _read_json(config_dir / "msg-host.json")
-    return {"configured": bool(hub and host), "host_id": host.get("host_id"), "socket": host.get("hub_socket"), "remote_enrollment": _remote_enrollment_detected(config_dir, home / ".local/share/tproj-msg-unified/hub.sock"), "hub_config": str(config_dir / "msg-hub.json"), "host_config": str(config_dir / "msg-host.json")}
+    return {"configured": bool(hub and host), "host_id": host.get("host_id"), "socket": host.get("hub_socket"),
+            "remote_enrollment": _remote_enrollment_detected(config_dir, home / ".local/share/tproj-msg-unified/hub.sock"),
+            "hub_config": str(config_dir / "msg-hub.json"), "host_config": str(config_dir / "msg-host.json"),
+            "native_terminal_relay_dependency": _relay_dependency()}
 
 
 def main(argv: list[str] | None = None) -> int:
