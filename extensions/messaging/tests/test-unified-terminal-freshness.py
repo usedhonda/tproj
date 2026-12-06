@@ -13,7 +13,7 @@ GUARD = ROOT / "terminal-guard.sh"
 
 
 class TerminalFreshness(unittest.TestCase):
-    def run_guard(self, state, timestamp, capture):
+    def run_guard(self, state, timestamp, capture, cursor="0"):
         with tempfile.TemporaryDirectory() as raw:
             root = Path(raw)
             tmux = root / "tmux"
@@ -22,7 +22,7 @@ class TerminalFreshness(unittest.TestCase):
             tmux.write_text(
                 "#!/bin/sh\n"
                 "case \"$1\" in\n"
-                "  display-message) printf '0\\n' ;;\n"
+                "  display-message) case \"$*\" in *cursor_y*) printf '%s\\n' \"$CURSOR\" ;; *) printf '0\\n' ;; esac ;;\n"
                 "  show-options) case \"$6\" in\n"
                 "    @prompt_state) printf '%s\\n' \"$STATE\" ;;\n"
                 "    @prompt_state_ts) printf '%s\\n' \"$TS\" ;;\n"
@@ -32,7 +32,7 @@ class TerminalFreshness(unittest.TestCase):
             )
             tmux.chmod(0o755)
             env = dict(os.environ, PATH=f"{root}:{os.environ['PATH']}",
-                       STATE=state, TS=str(timestamp), FIXTURE=str(fixture))
+                       STATE=state, TS=str(timestamp), FIXTURE=str(fixture), CURSOR=cursor)
             return subprocess.run(
                 ["bash", str(GUARD), "%1"],
                 env=env, capture_output=True, text=True,
@@ -59,6 +59,18 @@ class TerminalFreshness(unittest.TestCase):
         result = self.run_guard("typing", int(time.time()), "❯ \n")
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn('"reason":"busy"', result.stdout)
+
+    def test_rgb_composer_above_wrapped_footer(self):
+        bg = "\x1b[48;2;57;57;71m"
+        for content, continuation, expected in (
+            ("\x1b[2mTry a fixture", "", 0),
+            ("real input\x1b[2m with hint", "", 1),
+            ("\x1b[2mTry a fixture", "real continuation", 1),
+        ):
+            with self.subTest(content=content, continuation=continuation):
+                capture = f"\n›{bg} {content}\x1b[0m\n{continuation}\n\x1b[49m  status\n  status wraps\n"
+                result = self.run_guard("", "", capture, cursor="1 5")
+                self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
 
     def test_stale_typing_empty_prompt_falls_through_to_safe(self):
         result = self.run_guard("typing", int(time.time()) - 30, "❯ \n")

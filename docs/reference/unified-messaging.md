@@ -154,6 +154,12 @@ now an observed shell launcher and its registered direct child owns the same
 pane and role, the owner Hub can discard the old incarnation only while it
 has neither a native attestation nor a message row. Refresh never rewrites
 message addresses or chooses between unattested terminal and server surfaces.
+
+Terminal delivery recognizes a Codex composer above a wrapped status footer
+when the cursor is on the native prompt, the highlighted input row is followed
+by a blank row, and the next row resets the background. A palette or RGB
+background alone does not make text a suggestion. All visible input on an
+unwrapped suggestion row must still be dimmed before delivery treats it as empty.
 When the selected incarnation is retired and has no such successor (the selected
 conversation ended, for example after a Codex `/clear`), new messages resolve to
 the participant's only freshly owner-observed TUI candidate. With no observed

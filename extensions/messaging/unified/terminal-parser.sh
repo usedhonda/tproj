@@ -86,6 +86,9 @@ raw_prompt_has_dim() {
 
   local after_prompt after_plain
   after_prompt=$(printf '%s' "$prompt_raw" | sed -E 's/^[^›❯>]*[›❯>][[:space:]]*//')
+  # A background change does not affect whether the characters are dim.
+  # Strip only complete standalone palette/RGB background sequences.
+  after_prompt=$(printf '%s' "$after_prompt" | sed -E 's/\x1b\[48;(5;[0-9]+|2;[0-9]+;[0-9]+;[0-9]+)m//g')
   after_plain=$(printf '%s' "$after_prompt" | strip_ansi | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//')
   [[ -z "$after_plain" ]] && return 1
 
@@ -288,8 +291,16 @@ measure_input_line_draft() {
     if (( cursor_row < pane_height && prompt_row > 0 && prompt_row < total_lines )); then
       cursor_line=$(printf '%s\n' "$captured" | sed -n "${prompt_row}p")
       next_line=$(printf '%s\n' "$captured" | sed -n "$((prompt_row + 1))p")
-      if printf '%s\n' "$cursor_line" | grep -Eq '^[[:space:]]*[❯›]' && is_tmux_divider_line "$next_line"; then
-        captured=$(printf '%s\n' "$captured" | head -n "$prompt_row")
+      if printf '%s\n' "$cursor_line" | grep -Eq '^[[:space:]]*[❯›]'; then
+        local raw_line footer
+        raw_line=$(printf '%s\n' "$raw_captured" | sed -n "${prompt_row}p")
+        footer=$(printf '%s\n' "$raw_captured" | sed -n "$((prompt_row + 2))p")
+        if is_tmux_divider_line "$next_line" ||
+           { [[ -z "$(trim_spaces "$next_line")" && "$footer" == $'\x1b[49m'* ]] &&
+             printf '%s\n' "$raw_line" | grep -Eq $'\x1b\\[48;(2;[0-9]+;[0-9]+;[0-9]+|5;[0-9]+)m'; }; then
+          captured=$(printf '%s\n' "$captured" | head -n "$prompt_row")
+          raw_captured=$(printf '%s\n' "$raw_captured" | head -n "$prompt_row")
+        fi
       fi
     fi
   fi
@@ -306,7 +317,7 @@ measure_input_line_draft() {
 
   # A dim ghost-suggestion is not an unsent draft; existing behavior treats it
   # as sendable, so do not block on it (keeps the #9 false-busy contract).
-  if raw_prompt_has_dim "$raw_captured"; then
+  if (( PROMPT_PARSE_DISTANCE == 0 )) && raw_prompt_has_dim "$raw_captured"; then
     INPUT_DRAFT_RESULT="clear"
     return 0
   fi
