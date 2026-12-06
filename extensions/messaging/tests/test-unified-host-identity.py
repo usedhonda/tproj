@@ -14,6 +14,75 @@ import identity
 
 
 class UnifiedHostIdentityTest(unittest.TestCase):
+    def test_verified_relay_switch_rotates_route_without_moving_old_mail(self):
+        from unittest.mock import patch
+        from hub import Hub, HubError
+        from tui_binding import Binding
+
+        with tempfile.TemporaryDirectory() as tmp:
+            owner = 'host-a'
+            hub = Hub(Path(tmp)/'hub.db', {'host_id': owner, 'hosts': {owner: 'token'}, 'admin_token': 'admin'})
+            self.addCleanup(hub.close)
+            hub.dispatch(dict(op='directory_import', admin_token='admin', projects=[
+                dict(project_id='demo', alias='demo', host_id=owner, path=tmp)]))
+            h = host_mod.Host({'journal': str(Path(tmp)/'journal.db'), 'host_id': owner}, recover=False)
+            self.addCleanup(h.db.close)
+            h.hub = lambda op, **args: hub.dispatch(dict(args, op=op, host_id=owner, host_token='token'))
+            a, b = '00000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-000000000002'
+            ep = dict(endpoint_id='tui', participant_id='demo:cdx', project_id='demo', host_id=owner,
+                      address='demo.cdx', session='s', pane='%4', pid=123, pid_start=11,
+                      runtime_id='tui', platform='cdx', project_path=tmp)
+            sender = dict(ep, endpoint_id='sender', participant_id='demo:cc', pane='%5', platform='cc')
+            h.hub('endpoint_register', **sender)
+            h.hub('endpoint_register', **ep)
+            h.hub('native_attest', endpoint_id='tui', native_kind='thread_id', native_id=a)
+            binding = Binding()
+            process = dict(uid=os.getuid(), pid_start=11, command='codex --remote unix:///tmp/tproj-tui-test/rpc')
+
+            def open_thread(seq, thread):
+                binding.request(dict(id=seq, method='thread/resume', params={'threadId': thread}))
+                binding.response(dict(id=seq, result={'thread': {'id': thread, 'cwd': tmp}}))
+
+            def send(mid):
+                h.hub('submit', message=dict(message_id=mid, sender_endpoint='sender', target='demo.cdx', body='fixture'))
+
+            def observe(_):
+                if not binding.current:
+                    raise identity.IdentityError('disconnected')
+                return binding.current
+
+            with patch.object(host_mod, 'discover_endpoints', return_value=[ep, sender]), \
+                 patch.object(host_mod, 'discover_tmux_endpoints', return_value=[]), \
+                 patch.object(host_mod, 'same_live_process_family', side_effect=lambda x,y: x['pid'] == y['pid'] and x['pane'] == y['pane']), \
+                 patch.object(identity, '_process_info', return_value=process), \
+                 patch.object(identity, 'observe_tui_native', side_effect=observe), \
+                 patch('native_consumer._native_path'):
+                open_thread(1, a)
+                send('old')
+                binding.request(dict(id=2, method='thread/resume', params={'threadId': b}))
+                binding.response(dict(id=2, error={'code': -32602}))
+                binding.request(dict(id=3, method='thread/unsubscribe', params={'threadId': b}))
+                h.refresh()
+                self.assertEqual(h.endpoints[0]['endpoint_id'], 'tui')
+                binding.clear()
+                h.refresh()
+                self.assertEqual(h.endpoints[0]['endpoint_id'], 'tui')
+
+                open_thread(4, b)
+                h.refresh()
+                second = h.endpoints[0]['endpoint_id']
+                self.assertNotEqual(second, 'tui')
+                send('new')
+                with self.assertRaisesRegex(HubError, 'not party'):
+                    h.hub('query', message_id='old', endpoint_id=second)
+                self.assertEqual(h.hub('query', message_id='new', endpoint_id=second)['recipient_endpoint'], second)
+
+                open_thread(5, a)
+                h.refresh()
+                third = h.endpoints[0]['endpoint_id']
+                self.assertNotIn(third, {'tui', second})
+                self.assertEqual(h.hub('query', message_id='old', endpoint_id=third)['recipient_endpoint'], 'tui')
+
     def test_refresh_discards_verified_launcher_of_discovered_pane(self):
         from unittest.mock import patch
         with tempfile.TemporaryDirectory() as tmp:

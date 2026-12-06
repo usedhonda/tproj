@@ -28,22 +28,41 @@ class Binding:
     def __init__(self):
         self.current = None
         self.pending = None
+        self.previous = None
+        self.pending_thread = None
         self.lock = threading.Lock()
 
     def request(self, value):
         method = value.get('method')
+        params = value.get('params')
+        thread_id = params.get('threadId') if isinstance(params, dict) else None
         with self.lock:
             if method in ('thread/start', 'thread/resume', 'thread/fork'):
+                self.previous = self.current if self.pending is None else None
                 self.current = None
                 self.pending = value.get('id')
+                self.pending_thread = thread_id
             elif method == 'thread/unsubscribe':
-                self.current = self.pending = None
+                if self.current and self.current['thread_id'] == thread_id:
+                    self.current = None
+                if self.previous and self.previous['thread_id'] == thread_id:
+                    self.previous = None
+                if thread_id is None or self.pending_thread == thread_id:
+                    self._clear()
 
     def response(self, value):
         with self.lock:
             if self.pending is None or value.get('id') != self.pending or 'method' in value:
                 return
             self.pending = None
+            self.pending_thread = None
+            previous, self.previous = self.previous, None
+            error = value.get('error')
+            if isinstance(error, dict) and error.get('code') == -32602 and 'result' not in value:
+                # Invalid params rejects the operation before opening another
+                # thread. Unknown outcomes must wait for a new successful open.
+                self.current = previous
+                return
             result = value.get('result')
             thread = result.get('thread') if isinstance(result, dict) else None
             if (isinstance(thread, dict) and 'error' not in value
@@ -53,7 +72,10 @@ class Binding:
 
     def clear(self):
         with self.lock:
-            self.current = self.pending = None
+            self._clear()
+
+    def _clear(self):
+        self.current = self.pending = self.previous = self.pending_thread = None
 
 
 def relay_path(command):

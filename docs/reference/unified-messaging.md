@@ -1728,9 +1728,15 @@ private relay when the installed helper can reach a compatible owner daemon.
 The relay uses the kernel peer PID to match the launched TUI. Only a successful
 thread open on that connection yields a live thread and project observation.
 The observation is cleared before a thread switch, on unsubscribe and when
-the connection closes. This affects terminal routing evidence only. The Host
+the connection closes. Unsubscribe for another thread keeps the active
+observation. An explicit invalid-parameters response can restore the previous
+observation; an uncertain switch requires a new verified thread open. The Host
 still verifies the native rollout header for a new attestation, and legacy
 terminal delivery still checks the current thread, draft and reservation gates.
+On a verified thread change within the same live process, the owner Hub
+publishes a new endpoint incarnation and retires the old one in one transaction.
+Existing message recipients, reply authorization and task bindings stay with
+their original native conversation.
 Unavailable relay initialization leaves ordinary Codex startup available.
 New submissions can wait during a reconnect without a recipient preference
 when the owner can match the single managed caller to a previously verified

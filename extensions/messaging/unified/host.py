@@ -250,6 +250,31 @@ class Host:
                  native_kind=native['native_kind'], native_id=nid, dead_owner=proof)
         return True
 
+    def _switch_verified_terminal(self, ep):
+        if ep['platform'] != 'cdx' or not ep.get('pane'):
+            return False
+        from identity import _process_info, observe_tui_native
+        from tui_binding import relay_path
+        process = _process_info(int(ep['pid']))
+        if not process or not relay_path(process.get('command', '')):
+            return False
+        rows = self.hub('diagnostic_identity', endpoint_ids=[ep['endpoint_id']]).get('endpoint_native', [])
+        if len(rows) != 1:
+            return False
+        thread = observe_tui_native(ep)['thread_id']
+        if thread == rows[0]['native_id']:
+            return False
+        from native_consumer import _native_path
+        _native_path(ep, dict(endpoint_id=ep['endpoint_id'], native_kind='thread_id', native_id=thread))
+        if observe_tui_native(ep)['thread_id'] != thread:
+            return False
+        result = self.hub('native_terminal_switch', old_endpoint=ep['endpoint_id'],
+                          old_incarnation=ep['incarnation'], old_native_id=rows[0]['native_id'],
+                          native_id=thread, directory_profile=ep.get('directory_profile'))
+        ep.update(endpoint_id=result['endpoint_id'], incarnation=result['incarnation'], thread_id=thread)
+        ep.pop('session_id', None)
+        return True
+
     def _refresh_unlocked(self):
         directory = self.hub('directory_list')
         # Snapshot active identities before discovery.  A standalone tmux
@@ -267,6 +292,7 @@ class Host:
         active_previous = [ep for ep in previous if not ep['retired']]
         reconciled = []
         ambiguous_participants = set()
+        switched = set()
         for ep in discovered:
             matches = [old for old in active_previous if same_live_process_family(old, ep)]
             if len(matches) > 1:
@@ -281,7 +307,15 @@ class Host:
                                ('endpoint_id', 'host_id', 'participant_id', 'session', 'pane',
                                 'pid', 'pid_start', 'runtime_id', 'platform')})
                 merged['pid_start'] = int(old['pid_start'])
+                merged['incarnation'] = old.get('incarnation')
                 merged['observed_runtime_id'] = ep.get('runtime_id')
+                try:
+                    if self._switch_verified_terminal(merged):
+                        switched.add(old['endpoint_id'])
+                except (HubError, IdentityError, OSError, ValueError, KeyError, TypeError):
+                    # An unknown transition does not transfer existing mail.
+                    # The next refresh reads the authoritative active endpoint.
+                    pass
                 reconciled.append(merged)
             else:
                 reconciled.append(ep)
@@ -329,7 +363,7 @@ class Host:
         live_ids = {ep['endpoint_id'] for ep in discovered}
         live_participants = {ep['participant_id'] for ep in discovered}
         for ep in previous:
-            if (ep['endpoint_id'] in live_ids or ep['retired']
+            if (ep['endpoint_id'] in live_ids or ep['endpoint_id'] in switched or ep['retired']
                     or ep.get('platform') not in ('cc', 'cdx')
                     or ep['participant_id'] in ambiguous_participants):
                 continue

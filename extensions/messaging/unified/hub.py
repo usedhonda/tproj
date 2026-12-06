@@ -469,6 +469,36 @@ class Hub:
     def _new_message_recipient(self, participant):
         return recipient.new_message_recipient(self, participant)
 
+    def switch_terminal_native(self, req):
+        """Publish a verified thread change without altering the old mailbox."""
+        host = self._auth(req)
+        self._tx()
+        try:
+            old = self._host_endpoint(host, req.get('old_endpoint'))
+            marker = recipient._marker(self, old)
+            new_native = req.get('native_id')
+            if (old['platform'] != 'cdx' or not old['pane'] or not marker
+                    or old['incarnation'] != req.get('old_incarnation')
+                    or marker['native_id'] != req.get('old_native_id')
+                    or not isinstance(new_native, str)
+                    or str(uuid.UUID(new_native)) != new_native or new_native == marker['native_id']):
+                raise HubError('identity_rejected', 'current terminal and distinct verified thread required')
+            fields = {k: old[k] for k in ('participant_id', 'host_id', 'session', 'pane',
+                                         'pid', 'pid_start', 'runtime_id', 'platform')}
+            fresh_id = str(uuid.uuid4())
+            result = self.register(dict(req, **fields, endpoint_id=fresh_id))
+            self.attest_native(dict(req, endpoint_id=fresh_id, native_kind='thread_id', observed_header=True))
+            recipient.dispatch(self, dict(req, op='recipient_observe', observed_endpoint=fresh_id))
+            self.db.execute('UPDATE endpoints SET retired=1 WHERE endpoint_id=?', (old['endpoint_id'],))
+            self._commit()
+            return result
+        except ValueError:
+            self._rollback()
+            raise HubError('identity_rejected', 'invalid verified thread ID') from None
+        except Exception:
+            self._rollback()
+            raise
+
     def target_status(self, req):
         """Owner-side, read-only new-message routing status; never reserve delivery."""
         self._auth(req)
@@ -1426,6 +1456,7 @@ class Hub:
         if op=="directory_list": self._auth(req); return self.directory_list()
         if op=="directory_resolve": self._auth(req); p=self._participant(req["address"]); return dict(p)
         if op=="native_attest": return self.attest_native(req)
+        if op=="native_terminal_switch": return self.switch_terminal_native(req)
         if op=="native_handoff": return self._handoff_native_delivery(req, dead_owner=req.get('dead_owner'))
         if op=="endpoint_register": return self.register(req)
         if op=="endpoint_discard_launcher":
