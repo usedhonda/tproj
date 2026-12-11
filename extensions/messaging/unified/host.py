@@ -1076,7 +1076,12 @@ class Host:
                 raise HubError('invalid_message', 'submission ID required')
             from submission_queue import local_view, legacy_diagnostic
             pending = local_view(self, ep, req['submission_id'], diagnostic=True)
-            if pending is not None: return pending
+            if pending is not None:
+                if pending['hub_acceptance'] != 'committed':
+                    return pending
+                evidence = self.hub('diagnose_local', endpoint_id=ep['endpoint_id'],
+                                    message_id=req['submission_id'])
+                return {**pending, **evidence}
             legacy = legacy_diagnostic(self, ep, req['submission_id'])
             if legacy is not None: return legacy
             return self.hub('diagnose_local', endpoint_id=ep['endpoint_id'], message_id=req['submission_id'])

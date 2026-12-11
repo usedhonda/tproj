@@ -55,6 +55,10 @@ held or historical work. Both require the existing writable service binding;
 arguments cannot select another service or sender. No new grant is introduced.
 
 Exact-ID message/diagnose views preserve receipt boundaries and work metadata.
+For a committed deferred submission, `service_diagnose` includes the Hub's
+current presentation receipt and authenticated recipient reply evidence in
+addition to the submission receipt. Before commit it reports only the journal
+and work state. Diagnosis performs no delivery or acknowledgment.
 A transport timeout is not cancellation. Diagnostics keep acceptance unknown,
 retain the original ID and classify socket timeouts consistently on Python 3.9
 and later. Neither a successful status call nor a healthy process proves that

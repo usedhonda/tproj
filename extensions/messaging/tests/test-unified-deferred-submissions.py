@@ -1,4 +1,4 @@
-import unittest,sqlite3,tempfile,json,time,copy,threading,sys
+import unittest,sqlite3,tempfile,json,time,copy,threading,sys,os
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'unified'))
 from host import Host
@@ -46,6 +46,29 @@ class AsyncSubmission(unittest.TestCase):
   try:self.assertEqual(separate.execute('SELECT count(*) FROM submission_work').fetchone()[0],1)
   finally:separate.close()
   self.assertIsNone(self.hub._row('SELECT 1 FROM messages WHERE message_id="new"'))
+
+ def test_service_diagnose_reports_presentation_and_pinned_reply_after_commit(self):
+  self.send()
+  endpoint = {'endpoint_id': 'dots-ep', 'service_id': 'dots'}
+  request = {'op': 'service_diagnose', 'submission_id': 'new', 'service_id': 'dots'}
+  with patch.object(self.host, 'service', return_value=endpoint):
+   journaled = self.host.dispatch(request, 1, os.getuid())
+   self.assertEqual(journaled['work_state'], 'pending')
+   self.assertNotIn('presentation_confirmed', journaled)
+   self.work()
+   now = time.time()
+   self.hub.db.execute("UPDATE messages SET state='presented' WHERE message_id='new'")
+   self.hub.db.execute("INSERT INTO receipts(message_id,state,evidence,at) VALUES ('new','presented','{}',?)", (now,))
+   self.hub.db.execute('INSERT INTO messages(message_id,thread_id,in_reply_to,sender_endpoint,target_address,recipient_endpoint,body,kind,created_at,expires_at,payload_hash) VALUES (?,?,?,?,?,?,?,?,?,?,?)',
+                       ('reply', 'new', 'new', 'peer-ep', 'dots', 'dots-ep', 'fixture', 'chat', now, now+3600, 'fixture-reply'))
+   observed = self.host.dispatch(request, 1, os.getuid())
+  self.assertEqual(observed['hub_acceptance'], 'committed')
+  self.assertEqual(observed['work_state'], 'hub_committed')
+  self.assertTrue(observed['presentation_confirmed'])
+  self.assertEqual(observed['receipt_at'], now)
+  self.assertEqual(observed['recipient_reply_count'], 1)
+  self.assertNotIn('body', observed)
+  self.assertEqual(self.remote_calls, ['resolve'])
 
  def test_workspace_queue_needs_no_address_grant_and_old_scope_stays_bounded(self):
   self.host.config['services']['dots'].update(messaging_scope='workspace',allowed_addresses=[])
