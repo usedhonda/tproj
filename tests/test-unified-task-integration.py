@@ -50,6 +50,36 @@ class ApprovalTests(unittest.TestCase):
    req={'approval_id':'a','intent':'モジュール','scope':instruction,'evidence_hash':digest(instruction)}
    self.assertTrue(attest(ep,req,home)['host_attested'])
    with self.assertRaises(HubError):attest(dict(ep,project_path=str(home/'other')),req,home)
+   sessions = home / 'owner-storage/sessions'
+   sessions.parent.mkdir()
+   (home / '.codex/sessions').rename(sessions)
+   (home / '.codex/sessions').symlink_to(sessions, target_is_directory=True)
+   with self.assertRaises(HubError):
+    attest(ep,req,home)
+   self.assertTrue(attest(ep,req,home,codex_sessions_root=sessions)['host_attested'])
+   stored = sessions / path.relative_to(home / '.codex/sessions')
+   existing_text = stored.read_text()
+   duplicate = stored.with_name('rollout-2026-01-01T01-00-00-'+tid+'.jsonl')
+   duplicate.write_text(existing_text)
+   with self.assertRaises(HubError):
+    attest(ep,req,home,codex_sessions_root=sessions)
+   duplicate.unlink()
+   stored.chmod(0o666)
+   with self.assertRaises(HubError):
+    attest(ep,req,home,codex_sessions_root=sessions)
+   outside = home / 'outside.jsonl'
+   stored.rename(outside)
+   stored.symlink_to(outside)
+   with self.assertRaises(HubError):
+    attest(ep,req,home,codex_sessions_root=sessions)
+   stored.unlink()
+   stored.write_text(existing_text)
+   day = stored.parent
+   moved = home / 'outside-day'
+   day.rename(moved)
+   day.symlink_to(moved, target_is_directory=True)
+   with self.assertRaises(HubError):
+    attest(ep,req,home,codex_sessions_root=sessions)
 
 class MasterTests(unittest.TestCase):
  def test_peer_dispatch_does_not_call_waiting_origin_back(self):

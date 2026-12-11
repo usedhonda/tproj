@@ -3,9 +3,12 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import os
 from collections import Counter
+from contextlib import ExitStack
 from pathlib import Path
 import re
+import stat
 from protocol import HubError
 
 
@@ -212,21 +215,52 @@ def validate_native_goal_evidence(records, native_id, scope, setter_record_id, e
         raise HubError('approval_unattested', 'native Goal evidence changed or is inactive')
     return proof
 
-def attest(ep, req, home=None):
+def _open_owner_transcript(stack, root, path):
+    """Open each component below the configured root without following links."""
+    directory = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    fd = os.open(root, directory)
+    stack.callback(os.close, fd)
+    parts = path.relative_to(root).parts
+    for part in parts[:-1]:
+        fd = os.open(part, directory, dir_fd=fd)
+        stack.callback(os.close, fd)
+    stream_fd = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
+    stream = stack.enter_context(os.fdopen(stream_fd, encoding='utf-8'))
+    info = os.fstat(stream.fileno())
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o022:
+        raise HubError('approval_unattested', 'native transcript is not an owner-controlled file')
+    return stream
+
+
+def attest(ep, req, home=None, *, codex_sessions_root=None):
     home = Path(home or Path.home())
     platform=ep.get('platform')
     tid = next((ep.get(k) for k in ('thread_id','session_id','observed_runtime_id','runtime_id') if isinstance(ep.get(k),str) and re.fullmatch(r'[0-9a-fA-F-]{36}',ep[k])), None)
     if not isinstance(tid,str) or not re.fullmatch(r'[0-9a-fA-F-]{36}',tid):
         raise HubError('approval_unattested','native conversation ID unavailable')
-    if platform == 'cdx':
-        root=home/'.codex/sessions';paths=list(root.glob('[0-9][0-9][0-9][0-9]/[0-9][0-9]/[0-9][0-9]/rollout-*-'+tid+'.jsonl'))
-    elif platform == 'cc':
-        root=home/'.claude/projects';paths=list(root.glob('*/'+tid+'.jsonl'))
-    else: raise HubError('approval_unattested','native AI conversation required')
-    paths=[p for p in paths if p.is_file() and not any(x.is_symlink() for x in (p,*p.parents))]
-    if len(paths)!=1: raise HubError('approval_unattested','native transcript is missing or ambiguous')
     try:
-        with paths[0].open() as stream:
+        if platform == 'cdx':
+            root = home / '.codex/sessions'
+            pattern = '[0-9][0-9][0-9][0-9]/[0-9][0-9]/[0-9][0-9]/rollout-*-' + tid + '.jsonl'
+            if codex_sessions_root is not None:
+                root = Path(codex_sessions_root)
+                if (not root.is_absolute() or root != root.resolve(strict=True)
+                        or not root.is_dir() or root.stat().st_uid != os.getuid()
+                        or root.stat().st_mode & 0o022):
+                    raise HubError('approval_unattested', 'configured Codex sessions root is not owner-controlled')
+        elif platform == 'cc':
+            root = home / '.claude/projects'
+            pattern = '*/' + tid + '.jsonl'
+        else:
+            raise HubError('approval_unattested', 'native AI conversation required')
+        if root != root.resolve():
+            raise HubError('approval_unattested', 'native transcript root has an unconfigured link')
+        paths = [p for p in root.glob(pattern) if p.is_file()
+                 and not any(x.is_symlink() for x in (p, *p.parents))]
+        if len(paths) != 1:
+            raise HubError('approval_unattested', 'native transcript is missing or ambiguous')
+        with ExitStack() as stack:
+            stream = _open_owner_transcript(stack, root, paths[0])
             records=(json.loads(line) for line in stream if line.strip())
             project = ep.get('project_path')
             if not project:

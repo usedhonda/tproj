@@ -112,6 +112,12 @@ subdirectories are equivalent, but sibling or nested repositories are not.
 For a project without repository metadata, cwd must remain within the bound
 project directory. Native transcript IDs, exact evidence/scope matching, and
 transport-injection exclusions remain mandatory.
+For relocated Codex storage, the Host operator may set
+`codex_approval_sessions_root` in the private Host configuration to the
+absolute canonical owner-controlled `sessions` directory. A request cannot
+override this setting. Links below the configured root, nonregular files,
+files writable by another user, and missing or ambiguous exact ID matches
+are rejected. The existing default roots still require a link-free path.
 Transport-injected messages and internal continuation blocks are not approvals.
 Identical approval wording can occur more than once. A nonmatching earlier
 candidate does not stop the search for an exact scope/intent/evidence match.

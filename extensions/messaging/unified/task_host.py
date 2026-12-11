@@ -399,7 +399,7 @@ def dispatch(host, ep, req):
     if op in ('task_begin_operation','task_end_operation'):
         raise HubError('unsupported','operation admission uses the formal tool hook')
     if op == 'task_approval':
-        body=attest(ep,req)
+        body=attest(ep,req,codex_sessions_root=host.config.get('codex_approval_sessions_root'))
         result=host.hub(op,endpoint_id=ep['endpoint_id'],**body)
         return result
     body={k:v for k,v in req.items() if k not in ('op','endpoint_id','conversation','as','session','host_attested','source_endpoint','actor','actor_evidence','host_id','host_token')}
