@@ -199,9 +199,12 @@ def relay(upstream, directory, parent):
         directory.rmdir()
 
 
+_STOCK_RESUME_POLICY = ('-s', 'danger-full-access', '-a', 'never', '--search')
+
+
 def managed_args(args, connection):
     """Remove only the stock overrides when they duplicate daemon policy."""
-    if tuple(args) != ('resume', '--last', '-s', 'danger-full-access', '-a', 'never', '--search'):
+    if tuple(args) != ('resume', *_STOCK_RESUME_POLICY):
         if any(arg.split('=', 1)[0] in (
                 '--sandbox', '--ask-for-approval', '--permissions', '--permission-profile',
                 '--full-auto', '--dangerously-bypass-approvals-and-sandbox', '--yolo',
@@ -232,11 +235,15 @@ def managed_args(args, connection):
             or config.get('approval_policy') != 'never'
             or any(config.get(key) is not None for key in ('default_permissions', 'permissions', 'permission_profile'))):
         raise ValueError('managed Codex daemon policy is not equivalent')
-    return ['resume', '--last', '--search']
+    return ['resume', '--search']
 
 
 def launch(argv):
     """Use the existing Codex daemon when supported; ordinary CLI remains optional."""
+    # Older stock launchers may still be installed. Do not let their default
+    # select a thread before the operator sees the project-scoped picker.
+    if tuple(argv[1:]) in (('resume', '--last'), ('resume', '--last', *_STOCK_RESUME_POLICY)):
+        argv = [*argv[:2], *argv[3:]]
     try:
         if any(arg in ('--remote', '--no-daemon') or arg.startswith('--remote=') for arg in argv[1:]):
             raise ValueError('explicit transport')

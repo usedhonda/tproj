@@ -1773,6 +1773,12 @@ an unanswered reservation. Once terminal I/O may have started, a failure remains
 uncertain until the original ID is reconciled. A desktop draft and terminal
 paste are independent inputs; this recheck is not atomic native presentation.
 Unavailable relay initialization leaves ordinary Codex startup available.
+New tproj Codex pane launches open the project-scoped session picker. They
+do not infer the intended conversation from the most recently used session.
+Reattaching to a live pane leaves its conversation open. Explicit native IDs
+in a recorded launch stay explicit, and an older generated launcher using
+the stock automatic-resume command opens the picker through the managed
+launcher. Use the existing fresh-start action to start a new conversation.
 The stock launcher passes explicit sandbox and approval flags. Codex's managed
 TUI refuses in-pane resume when those are supplied as command-line overrides.
 The launcher removes only the exact stock pair after the existing daemon's

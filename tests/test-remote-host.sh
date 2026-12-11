@@ -218,5 +218,5 @@ for attempt in 1 2 3 4 5 6 7 8 9 10; do
   [[ -s "$TMP/bound/observed-launch" ]] && break
   sleep 0.1
 done
-[[ $(cat "$TMP/bound/observed-launch") == 'resume --last' ]]
+[[ $(cat "$TMP/bound/observed-launch") == 'resume' ]]
 printf 'PASS  remote host role sessions and live separation\n'

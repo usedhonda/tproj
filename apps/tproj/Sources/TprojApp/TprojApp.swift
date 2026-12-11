@@ -3007,7 +3007,7 @@ final class AppViewModel: ObservableObject {
                 _ = await runCommandAsync("/usr/bin/env", ["tmux", "set-option", "-pt", newPane, "allow-set-title", "off"])
                 launchCmd = "cd \(shellSingleQuote(projPath)) && claude --continue 2>/dev/null || claude"
             case "codex":
-                let codexResume = "cd \(shellSingleQuote(projPath)) && codex resume --last -s danger-full-access -a never --search"
+                let codexResume = "cd \(shellSingleQuote(projPath)) && codex resume -s danger-full-access -a never --search"
                 let codexUpdater = shellSingleQuote(NSHomeDirectory() + "/bin/tproj-cli-update")
                 // Keep npm/signing and the complete managed Codex lifetime under
                 // the shared lock; a missing updater skips maintenance.

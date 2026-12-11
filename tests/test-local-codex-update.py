@@ -82,7 +82,7 @@ class CodexStartupUpdate(unittest.TestCase):
                         if signing:
                             expected.append('sign')
                         expected.append('helper --launch')
-                    expected.append(f'launch {project} resume --last -s danger-full-access -a never --search')
+                    expected.append(f'launch {project} resume -s danger-full-access -a never --search')
                     self.assertEqual(trace.read_text().splitlines(), expected)
                     if not present:
                         self.assertIn('updater missing; using installed agent', result.stderr)
@@ -188,7 +188,7 @@ class CodexStartupUpdate(unittest.TestCase):
                 TRACE=str(trace)), capture_output=True, text=True, timeout=5)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(trace.read_text().splitlines(),
-                             ['update', 'sign', 'launch resume --last'])
+                             ['update', 'sign', 'launch resume'])
 
     def test_npm_keeps_lock_after_helper_termination(self):
         with tempfile.TemporaryDirectory() as directory:

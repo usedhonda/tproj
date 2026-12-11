@@ -252,10 +252,10 @@ start_command() {
   if [[ "$r" == cc ]]; then
     launch_cmd="$q --continue || exec $q"
   else
-    launch_cmd="$q resume --last || exec $q"
+    launch_cmd="$q resume"
     if [[ -n "$update_path" ]]; then
       printf 'if [ -x %q ]; then %q --launch %q; else %s; fi' \
-        "$update_path" "$update_path" 'codex resume --last || codex' "$launch_cmd"
+        "$update_path" "$update_path" 'codex resume' "$launch_cmd"
       return 0
     fi
   fi

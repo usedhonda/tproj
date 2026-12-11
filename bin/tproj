@@ -516,7 +516,7 @@ build_codex_launch_shell() {
   local project_path="$1"
   local project_type="$2"
   local include_cd="${3:-true}"
-  local -a tokens=(codex resume --last -s danger-full-access -a never --search)
+  local -a tokens=(codex resume -s danger-full-access -a never --search)
   tokens+=("${GLOBAL_CODEX_ARGS[@]}")
 
   local command
