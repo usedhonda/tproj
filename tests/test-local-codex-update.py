@@ -21,7 +21,10 @@ class CodexStartupUpdate(unittest.TestCase):
         self.helper = Path(isolated.name) / 'tproj-cli-update'
         source = (ROOT / 'bin/tproj-cli-update').read_text()
         self.helper.write_text(source.replace('/tmp/tproj-codex-launch-', isolated.name + '/launch-')
-                                     .replace('/tmp/tproj-cli-update-', isolated.name + '/update-'))
+                                     .replace('/tmp/tproj-cli-update-', isolated.name + '/update-')
+                                     .replace('Path.home() / ".local/share/tproj/codex"',
+                                              repr(isolated.name + '/codex-root').join(('Path(', ')'))))
+        self.codex_root = Path(isolated.name) / 'codex-root'
         self.helper.chmod(0o755)
 
     @staticmethod
@@ -113,7 +116,7 @@ class CodexStartupUpdate(unittest.TestCase):
                 setup = 'set -- --no-update\n' + option if skip else ''
                 program = defaults + '\n' + setup + '\nquoted_runtime_bin_path() { return 0; }\n' + helper
                 program += '\neval "$(with_codex_update_prefix \'codex resume --last\')"\n'
-                env = dict(os.environ, PATH=str(root) + ':' + str(self.helper.parent) + ':' + str(ROOT / 'bin') + ':' + os.environ['PATH'], TRACE=str(trace), UPDATE_RC=str(fail_update))
+                env = dict(os.environ, HOME=str(root), PATH=str(root) + ':' + str(self.helper.parent) + ':' + str(ROOT / 'bin') + ':' + os.environ['PATH'], TRACE=str(trace), UPDATE_RC=str(fail_update))
                 result = subprocess.run(['bash', '-c', program], env=env, capture_output=True, text=True, timeout=5)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(trace.read_text().splitlines(), expected)
@@ -139,29 +142,52 @@ class CodexStartupUpdate(unittest.TestCase):
             self.assertFalse(marker.exists())
             self.assertNotIn('codesign -s - -f', (ROOT / 'bin/tproj').read_text())
 
-    def test_codex_update_skips_when_active_or_unverifiable(self):
-        helper = str(self.helper)
-        for label, ps_body, ps_rc, expected_npm in [
-            ('active', 'printf "codex\\n"\n', 0, 0),
-            ('absent', 'printf "python\\n"\n', 0, 1),
-            ('ambiguous', '', 0, 0),
-            ('inspection-failed', 'exit 1\n', 1, 0),
-        ]:
-            with self.subTest(label=label), tempfile.TemporaryDirectory() as directory:
-                root = Path(directory)
-                trace = root / 'trace'
-                npm = root / 'npm'
-                npm.write_text('#!/bin/sh\necho npm >> "$TRACE"\n')
-                npm.chmod(0o755)
-                ps = root / 'ps'
-                ps.write_text('#!/bin/sh\n' + ps_body + f'exit {ps_rc}\n')
-                ps.chmod(0o755)
-                result = subprocess.run([helper, '@openai/codex'], env=dict(
-                    os.environ, PATH=str(root) + ':' + os.environ['PATH'], TRACE=str(trace)),
-                    capture_output=True, text=True, timeout=5)
-                self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual(trace.exists(), bool(expected_npm))
+    def _fake_npm(self, root, version):
+        npm = root / 'npm'
+        npm.write_text('#!/usr/bin/env python3\n'
+                       'import os, pathlib, sys\n'
+                       'pathlib.Path(os.environ["TRACE"]).open("a").write(" ".join(sys.argv[1:3]) + "\\n")\n'
+                       'if sys.argv[1] == "view": print(os.environ["VERSION"])\n'
+                       'if sys.argv[1] == "install":\n'
+                       '    b = pathlib.Path(sys.argv[4]) / "bin"; b.mkdir(parents=True)\n'
+                       '    (b / "codex").write_text("#!/bin/sh\\necho " + os.environ["VERSION"] + "\\n")\n'
+                       '    (b / "codex").chmod(0o755)\n')
+        npm.chmod(0o755)
+        return dict(os.environ, PATH=str(root) + ':' + os.environ['PATH'],
+                    TRACE=str(root / 'trace'), VERSION=version)
 
+    def test_codex_installs_side_by_side_while_codex_runs(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            old = self.codex_root / '1.0.0'
+            stale = self.codex_root / '0.9.0'
+            for entry in (old, stale):
+                (entry / 'bin').mkdir(parents=True)
+                (entry / 'bin/codex').write_text('#!/bin/sh\n')
+            (self.codex_root / 'current').symlink_to('1.0.0')
+            ps = root / 'ps'  # A live pane still runs 1.0.0; nothing runs 0.9.0.
+            ps.write_text(f'#!/bin/sh\nprintf "codex\\nnode {old}/bin/codex resume\\n"\n')
+            ps.chmod(0o755)
+            env = self._fake_npm(root, '1.1.0')
+            result = subprocess.run([str(self.helper), '@openai/codex'], env=env,
+                                    capture_output=True, text=True, timeout=5)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(os.readlink(self.codex_root / 'current'), '1.1.0')
+            self.assertTrue((old / 'bin/codex').exists())
+            self.assertFalse(stale.exists())
+            self.assertEqual([p.name for p in self.codex_root.iterdir() if p.name.startswith('.')], [])
+            # Same published version again: no reinstall.
+            result = subprocess.run([str(self.helper), '@openai/codex'], env=env,
+                                    capture_output=True, text=True, timeout=5)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual((root / 'trace').read_text().splitlines(),
+                             ['view @openai/codex', 'install -g', 'view @openai/codex'])
+            # An unusable version string never touches the install.
+            env['VERSION'] = '../evil'
+            result = subprocess.run([str(self.helper), '@openai/codex'], env=env,
+                                    capture_output=True, text=True, timeout=5)
+            self.assertEqual(result.returncode, 1)
+            self.assertEqual(os.readlink(self.codex_root / 'current'), '1.1.0')
     def test_remote_generated_update_failure_still_launches(self):
         remote = (ROOT / 'bin/tproj-remote-host').read_text()
         helper = re.search(r'^start_command\(\) \{.*?^\}', remote, re.M | re.S).group()
@@ -201,14 +227,15 @@ class CodexStartupUpdate(unittest.TestCase):
             npm.write_text('#!/usr/bin/env python3\n'
                            'import os, pathlib, sys, time\n'
                            'trace = pathlib.Path(os.environ["TRACE"])\n'
-                           'with trace.open("a") as f: f.write("start " + sys.argv[3] + "\\n")\n'
-                           'if sys.argv[3] == "@openai/codex":\n'
+                           'pkg = next(a for a in sys.argv[1:] if a.startswith("@"))\n'
+                           'with trace.open("a") as f: f.write("start " + pkg + "\\n")\n'
+                           'if pkg == "@openai/codex":\n'
                            '    pathlib.Path(os.environ["WAITING"]).touch()\n'
                            '    deadline = time.monotonic() + 5\n'
                            '    while not pathlib.Path(os.environ["RELEASE"]).exists():\n'
                            '        if time.monotonic() > deadline: sys.exit(2)\n'
                            '        time.sleep(0.01)\n'
-                           'with trace.open("a") as f: f.write("end " + sys.argv[3] + "\\n")\n')
+                           'with trace.open("a") as f: f.write("end " + pkg + "\\n")\n')
             npm.chmod(0o755)
             env = dict(os.environ, PATH=str(root) + ':' + os.environ['PATH'],
                        TRACE=str(trace), RELEASE=str(release), WAITING=str(waiting))
@@ -242,104 +269,32 @@ class CodexStartupUpdate(unittest.TestCase):
                     second.terminate()
                     second.wait()
 
-    def test_managed_launch_blocks_codex_update(self):
-        helper = str(self.helper)
+    def test_launch_prefers_current_side_by_side_codex(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            trace = root / 'trace'
-            ready = root / 'ready'
-            release = root / 'release'
-            codex = root / 'codex'
-            codex.write_text('#!/usr/bin/env python3\n'
-                             'import os, pathlib, time\n'
-                             'pathlib.Path(os.environ["READY"]).touch()\n'
-                             'while not pathlib.Path(os.environ["RELEASE"]).exists(): time.sleep(.01)\n'
-                             'pathlib.Path(os.environ["TRACE"]).open("a").write("launch\\n")\n')
-            codex.chmod(0o755)
-            npm = root / 'npm'
-            npm.write_text('#!/bin/sh\necho update >> "$TRACE"\n')
-            npm.chmod(0o755)
-            ps = root / 'ps'
-            ps.write_text('#!/bin/sh\nprintf "python\\n"\n')
-            ps.chmod(0o755)
-            env = dict(os.environ, PATH=str(root) + ':' + os.environ['PATH'],
-                       TRACE=str(trace), READY=str(ready), RELEASE=str(release))
-            launch = subprocess.Popen([helper, '--launch', 'codex'], env=env)
-            try:
-                deadline = time.monotonic() + 5
-                while not ready.exists():
-                    self.assertIsNone(launch.poll())
-                    self.assertLess(time.monotonic(), deadline)
-                    time.sleep(.01)
-                update = subprocess.run([helper, '@openai/codex'], env=env,
-                                        capture_output=True, text=True, timeout=5)
-                self.assertEqual(update.returncode, 0, update.stderr)
-                self.assertFalse(trace.exists())
-                release.touch()
-                self.assertEqual(launch.wait(timeout=5), 0)
-                self.assertEqual(trace.read_text().splitlines(), ['launch'])
-            finally:
-                release.touch()
-                if launch.poll() is None:
-                    launch.terminate()
-                    launch.wait()
-
-    def test_managed_launch_waits_for_active_codex_update(self):
-        helper = str(self.helper)
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            trace = root / 'trace'
-            ready = root / 'ready'
-            release = root / 'release'
-            npm = root / 'npm'
-            npm.write_text('#!/usr/bin/env python3\n'
-                           'import os, pathlib, time\n'
-                           'pathlib.Path(os.environ["READY"]).touch()\n'
-                           'while not pathlib.Path(os.environ["RELEASE"]).exists(): time.sleep(.01)\n'
-                           'pathlib.Path(os.environ["TRACE"]).open("a").write("update\\n")\n')
-            npm.chmod(0o755)
-            ps = root / 'ps'
-            ps.write_text('#!/bin/sh\nprintf "python\\n"\n')
-            ps.chmod(0o755)
-            codex = root / 'codex'
-            codex.write_text('#!/bin/sh\necho launch >> "$TRACE"\n')
-            codex.chmod(0o755)
-            env = dict(os.environ, PATH=str(root) + ':' + os.environ['PATH'],
-                       TRACE=str(trace), READY=str(ready), RELEASE=str(release))
-            update = subprocess.Popen([helper, '@openai/codex'], env=env)
-            launch = None
-            try:
-                deadline = time.monotonic() + 5
-                while not ready.exists():
-                    self.assertIsNone(update.poll())
-                    self.assertLess(time.monotonic(), deadline)
-                    time.sleep(.01)
-                launch = subprocess.Popen([helper, '--launch', 'codex'], env=env)
-                time.sleep(.2)
-                self.assertIsNone(launch.poll())
-                self.assertEqual(trace.read_text().splitlines() if trace.exists() else [], [])
-                release.touch()
-                self.assertEqual(update.wait(timeout=5), 0)
-                self.assertEqual(launch.wait(timeout=5), 0)
-                self.assertEqual(trace.read_text().splitlines(), ['update', 'launch'])
-            finally:
-                release.touch()
-                if update.poll() is None:
-                    update.terminate()
-                    update.wait()
-                if launch is not None and launch.poll() is None:
-                    launch.terminate()
-                    launch.wait()
-
+            for name, version in (('fallback', 'path'), ('1.2.0', '1.2.0')):
+                (root / name).mkdir(exist_ok=True)
+            (root / 'fallback/codex').write_text('#!/bin/sh\necho path\n')
+            (root / 'fallback/codex').chmod(0o755)
+            (self.codex_root / '1.2.0/bin').mkdir(parents=True)
+            (self.codex_root / '1.2.0/bin/codex').write_text('#!/bin/sh\necho 1.2.0\n')
+            (self.codex_root / '1.2.0/bin/codex').chmod(0o755)
+            env = dict(os.environ, HOME=str(root), PATH=str(root / 'fallback') + ':/usr/bin:/bin')
+            run = lambda: subprocess.run([str(self.helper), '--launch', 'codex'], env=env,
+                                         capture_output=True, text=True, timeout=5).stdout.strip()
+            self.assertEqual(run(), 'path')
+            (self.codex_root / 'current').symlink_to('1.2.0')
+            self.assertEqual(run(), '1.2.0')
     def test_concurrent_packages_hold_lock_through_sign_and_failure(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             self._write_inactive_ps(root)
             trace = root / 'trace'
             npm = root / 'npm'
-            npm.write_text('#!/bin/sh\necho "start $3" >> "$TRACE"\n'
+            npm.write_text('#!/bin/sh\npkg=$(printf "%s\\n" "$@" | grep "^@")\n'
+                           'echo "start $pkg" >> "$TRACE"\n'
                            'touch "$READY"\nsleep 0.2\n'
-                           'echo "end $3" >> "$TRACE"\nexit 1\n')
+                           'echo "end $pkg" >> "$TRACE"\nexit 1\n')
             sign = root / 'sign-codex'
             sign.write_text('#!/bin/sh\necho sign-start >> "$TRACE"\nsleep 0.2\n'
                             'echo sign-end >> "$TRACE"\n')

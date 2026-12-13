@@ -228,10 +228,11 @@ small helper and a user-login restore job. No Ghostty or tproj GUI is needed
 on the remote Mac. A plain SSH connection can reattach with
 `~/bin/tproj-remote-host attach --path /absolute/project/path --role cc`
 
-New remote Codex sessions run `npm update -g @openai/codex` before resuming,
-matching local startup. Keep the resolved Codex launcher pointed at that npm
-installation. Update failures fall back to the installed version; attaching to
-an existing session never updates or restarts it.
+New remote Codex sessions install the latest Codex side by side before
+resuming, matching local startup (see
+[Managed Codex launch and update](docs/reference/codex-launch-update-lock.md)).
+Update failures fall back to the installed version; attaching to an existing
+session never updates or restarts it.
 (or `cdx`). After a host restart, saved conversations are resumed when the
 user logs in or on the next attach; in-flight work and unsent input cannot be
 restored. The login job does not make the host reachable before login.
@@ -349,10 +350,10 @@ brew untap usedhonda/tproj
   and remote panes and release it on update failure or process exit; attaching
   to an existing session does not update it. Vendor-managed Codex binaries are
   never ad-hoc re-signed by tproj.
-- New local and remote Codex launches run `npm update -g @openai/codex`
-  before resume only when no active Codex process is observed; an active or
-  ambiguous process observation skips the update and retains the installed
-  version. Other update failures also fall back to the installed version. The retained
+- New local and remote Codex launches install the latest Codex into its own
+  version directory before resume and switch to it once complete; running
+  Codex panes keep their version and never block the update. Update failures
+  fall back to the installed version. The retained
   `sign-codex` command is a non-mutating compatibility shim. Existing sessions
   are never updated or restarted. The CLI
   `--no-update` option skips this Codex startup refresh. Claude Code is not

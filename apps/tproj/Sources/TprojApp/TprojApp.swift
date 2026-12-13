@@ -3009,8 +3009,8 @@ final class AppViewModel: ObservableObject {
             case "codex":
                 let codexResume = "cd \(shellSingleQuote(projPath)) && codex resume -s danger-full-access -a never --search"
                 let codexUpdater = shellSingleQuote(NSHomeDirectory() + "/bin/tproj-cli-update")
-                // Keep npm/signing and the complete managed Codex lifetime under
-                // the shared lock; a missing updater skips maintenance.
+                // Install the latest Codex side by side, then launch it through the
+                // managed wrapper; a missing updater skips maintenance.
                 launchCmd = "if [ -x \(codexUpdater) ]; then if command -v sign-codex >/dev/null 2>&1; then \(codexUpdater) @openai/codex \"$(command -v sign-codex)\" || true; else \(codexUpdater) @openai/codex || true; fi; else printf '%s\\n' 'tproj: Codex updater missing; using installed agent' >&2; fi; hash -r; if [ -x \(codexUpdater) ]; then \(codexUpdater) --launch \(shellSingleQuote(codexResume)); else \(codexResume); fi"
             default: return
             }
