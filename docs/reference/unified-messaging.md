@@ -1777,7 +1777,8 @@ New tproj Codex pane launches reopen the conversation MSG already delivers to.
 The managed launcher asks the owner Host (`recipient_resume`, read-only, by
 the pane's project path) for the explicitly selected recipient conversation,
 else the most recently live owner-verified terminal conversation of that
-project, and resumes it by exact ID. Only when there is none (a new project,
+project, and resumes it by exact ID. The pane's resolved cwd also matches a
+registered project path that is a symlink to it. Only when there is none (a new project,
 or the Host is unavailable) does the project-scoped session picker open.
 Launches never infer the conversation from the most recently used session,
 which can be a background or approval thread in the same directory.
@@ -1801,7 +1802,9 @@ terminal in the same tmux session. A competing attested thread stays ambiguous.
 When all surfaces have retired, or only an unattested replacement is
 registered, a single previously verified owner conversation can also receive
 new submissions in its original mailbox. Multiple historical conversations in
-that state remain ambiguous. A replacement can present waiting messages only
+that state remain ambiguous. Conversations are counted by native ID: one
+conversation recorded under both the `thread_id` and the older `session_id`
+label is a single conversation, not two. A replacement can present waiting messages only
 after verification of the original native identity.
 While using the relay, terminal paste requires current thread proof even for
 a message addressed directly to the live endpoint.

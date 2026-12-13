@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from pathlib import Path
 import secrets
 import uuid
 
@@ -125,13 +126,15 @@ def _cold_native_mailbox(h, participant):
     owner = (participant['host_id'], participant['participant_id'])
     scope = "e.host_id=? AND e.participant_id=? AND e.platform='cdx' AND e.retired=1"
     source = 'FROM endpoints e JOIN endpoint_native n USING(endpoint_id) WHERE ' + scope
-    identities = h.db.execute('SELECT DISTINCT n.native_kind,n.native_id ' + source + ' LIMIT 2', owner).fetchall()
+    # One conversation can carry both kind labels (older attestations used
+    # session_id); the native ID alone names the conversation.
+    identities = h.db.execute('SELECT DISTINCT n.native_id ' + source + ' LIMIT 2', owner).fetchall()
     if len(identities) > 1:
         raise HubError('ambiguous_target', 'more than one verified historical conversation')
     if identities:
-        return h._row('SELECT e.* ' + source + ' AND n.native_kind=? AND n.native_id=? '
+        return h._row('SELECT e.* ' + source + ' AND n.native_id=? '
                       'ORDER BY (e.pane IS NOT NULL) DESC,e.last_heartbeat DESC,e.endpoint_id LIMIT 1',
-                      (*owner, *identities[0]))
+                      (*owner, identities[0][0]))
     return None
 
 
@@ -275,6 +278,12 @@ def resume_thread(h, host, path):
     if not isinstance(path, str) or not path.startswith('/'):
         raise HubError('invalid_request', 'absolute project path required')
     project = h._row('SELECT project_id FROM projects WHERE host_id=? AND path=?', (host, path))
+    if not project:
+        # A pane reports its resolved cwd; the registered path may be a symlink
+        # to it (for example a home projects link onto an external volume).
+        matches = [row for row in h.db.execute('SELECT project_id, path FROM projects WHERE host_id=?', (host,))
+                   if str(Path(row['path']).expanduser().resolve(strict=False)) == path]
+        project = matches[0] if len(matches) == 1 else None
     party = project and h._row("SELECT * FROM participants WHERE participant_id=? AND host_id=?",
                                (project['project_id'] + ':cdx', host))
     if not party:

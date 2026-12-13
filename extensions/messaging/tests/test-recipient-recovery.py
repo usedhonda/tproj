@@ -162,6 +162,13 @@ class RecipientRecoveryTest(unittest.TestCase):
         self.assertEqual(resume('/project'), dict(target='project.cdx', native_id=OTHER))
         self.assertEqual(resume('/elsewhere'), dict(target=None, native_id=None))
         with self.assertRaisesRegex(HubError, 'absolute'): resume('project')
+        # The registered path may be a symlink to the pane's resolved cwd.
+        real = Path(self.tmp.name) / 'real-project'
+        real.mkdir()
+        (Path(self.tmp.name) / 'linked').symlink_to(real)
+        self.h.db.execute("UPDATE projects SET path=? WHERE project_id='p'", (str(Path(self.tmp.name) / 'linked'),))
+        self.assertEqual(resume(str(real.resolve()))['native_id'], OTHER)
+        self.h.db.execute("UPDATE projects SET path='/project' WHERE project_id='p'")
         self.call('recipient_select', target='project.cdx', candidate=self.candidate, expected_revision=0)
         self.h.db.execute("UPDATE endpoints SET retired=1 WHERE endpoint_id='tui'")
         self.register('fresh', 'b', 'p:cdx', '%3')  # restarted pane, not yet attested
@@ -281,8 +288,10 @@ class RecipientRecoveryTest(unittest.TestCase):
         with self.assertRaisesRegex(HubError, 'historical conversation'):
             self.send('ambiguous-history')
 
-        # The app server and old terminal were two surfaces of one native.
-        self.h.db.execute("UPDATE endpoint_native SET native_id=? WHERE endpoint_id='app'", (OTHER,))
+        # The app server and old terminal were two surfaces of one native, one
+        # of them recorded under the older session_id label.
+        self.h.db.execute("UPDATE endpoint_native SET native_id=?, native_kind='session_id' WHERE endpoint_id='app'",
+                          (OTHER,))
         self.assertEqual(self.send('while-stopped')['state'], 'queued')
         self.register('replacement', 'b', 'p:cdx', '%3')
         self.assertEqual(self.send('while-unverified')['state'], 'queued')
