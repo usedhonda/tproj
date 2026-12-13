@@ -45,17 +45,33 @@ class SharedTuiBindingTest(unittest.TestCase):
         self.assertEqual(managed_args(['resume', '--last'], socket), ['resume', '--last'])
         socket.send.assert_not_called()
 
-    def test_old_generated_launch_opens_picker_even_without_daemon(self):
+    def test_stock_launch_reopens_verified_thread_else_picker_even_without_daemon(self):
         from unittest.mock import patch
 
         module = 'extensions.messaging.unified.tui_binding'
         with patch(module + '.subprocess.check_output', side_effect=OSError), \
                 patch(module + '.os.execvp') as execute:
-            launch(['codex', 'resume', '--last'])
-            execute.assert_called_once_with('codex', ['codex', 'resume'])
+            with patch(module + '.verified_thread', return_value=None):
+                launch(['codex', 'resume', '--last'])
+                execute.assert_called_once_with('codex', ['codex', 'resume'])
             execute.reset_mock()
-            launch(['codex', 'resume', NATIVE])
-            execute.assert_called_once_with('codex', ['codex', 'resume', NATIVE])
+            with patch(module + '.verified_thread', return_value=NATIVE) as lookup:
+                launch(['codex', 'resume', '--last', '-s', 'danger-full-access', '-a', 'never', '--search'])
+                execute.assert_called_once_with('codex', ['codex', 'resume', NATIVE, '-s', 'danger-full-access',
+                                                          '-a', 'never', '--search'])
+                execute.reset_mock()
+                launch(['codex', 'resume', OTHER])
+                execute.assert_called_once_with('codex', ['codex', 'resume', OTHER])
+                lookup.assert_called_once()
+
+    def test_explicit_thread_keeps_daemon_policy_rewrite(self):
+        from unittest.mock import Mock
+
+        socket = Mock()
+        socket.recv.side_effect = [json.dumps({'id': 1, 'result': {}}), json.dumps({'id': 2, 'result': {'config': {
+            'sandbox_mode': 'danger-full-access', 'approval_policy': 'never'}}})]
+        args = ['resume', NATIVE, '-s', 'danger-full-access', '-a', 'never', '--search']
+        self.assertEqual(managed_args(args, socket), ['resume', NATIVE, '--search'])
 
     def test_structured_background_open_and_unsubscribe_preserve_foreground(self):
         binding = Binding()
@@ -139,6 +155,25 @@ class RecipientRecoveryTest(unittest.TestCase):
     def grant(self, **fields):
         return self.call('recovery_grant', message_id='original', candidate=self.candidate,
                          expected_revision=0, allow_read=True, **fields)
+
+    def test_resume_names_last_verified_terminal_thread_or_selection(self):
+        resume = lambda path: self.h.dispatch(dict(op='recipient_resume', host_id='b', host_token='b-token', path=path))
+        # The app-server surface (no pane) never decides what a terminal reopens.
+        self.assertEqual(resume('/project'), dict(target='project.cdx', native_id=OTHER))
+        self.assertEqual(resume('/elsewhere'), dict(target=None, native_id=None))
+        with self.assertRaisesRegex(HubError, 'absolute'): resume('project')
+        self.call('recipient_select', target='project.cdx', candidate=self.candidate, expected_revision=0)
+        self.h.db.execute("UPDATE endpoints SET retired=1 WHERE endpoint_id='tui'")
+        self.register('fresh', 'b', 'p:cdx', '%3')  # restarted pane, not yet attested
+        self.assertEqual(resume('/project')['native_id'], OTHER)
+        # A newer verified terminal elsewhere does not override the explicit selection.
+        self.register('other-pane', 'b', 'p:cdx', '%4')
+        self.attest('other-pane', NATIVE)
+        self.clock += 5
+        self.h.db.execute("UPDATE endpoints SET last_heartbeat=? WHERE endpoint_id='other-pane'", (self.clock,))
+        self.assertEqual(resume('/project')['native_id'], OTHER)
+        self.h.db.execute('DELETE FROM recipient_preferences')
+        self.assertEqual(resume('/project')['native_id'], NATIVE)
 
     def test_selection_resolves_only_new_submit_and_does_not_rewrite_old_authority(self):
         original = tuple(self.h.db.execute("SELECT * FROM messages WHERE message_id='original'").fetchone())

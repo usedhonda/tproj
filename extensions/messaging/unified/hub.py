@@ -1473,7 +1473,7 @@ class Hub:
 
     def dispatch(self, req):
         op=req.get("op")
-        if op in ('recipient_observe', 'recipient_list', 'recipient_select', 'recipient_clear',
+        if op in ('recipient_observe', 'recipient_list', 'recipient_resume', 'recipient_select', 'recipient_clear',
                   'recovery_grant', 'recovery_read', 'recovery_revoke', 'recovery_reply'):
             return recipient.dispatch(self, req)
         if op in ('messaging_capabilities', 'peer_messaging_capabilities'):

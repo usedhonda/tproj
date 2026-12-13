@@ -553,7 +553,7 @@ class Host:
                     self.hub('recipient_observe', observed_endpoint=candidate['endpoint_id'])
                 except (IdentityError, HubError, OSError, ValueError, KeyError, TypeError):
                     continue
-        fields = {k: req[k] for k in ('target', 'candidate', 'expected_revision', 'operation_id',
+        fields = {k: req[k] for k in ('target', 'path', 'candidate', 'expected_revision', 'operation_id',
                   'message_id', 'grant_id', 'ttl_sec', 'allow_read', 'allow_reply', 'submission_id', 'body') if k in req}
         return self.hub(req['op'], actor_endpoint=ep.get('endpoint_id'),
                         **({'actor_operator': ep['operator']} if 'operator' in ep else {}), **fields)
@@ -992,7 +992,8 @@ class Host:
             return self.hub('directory_all' if self.config.get('federated') else 'directory_list')
         if op == 'directory-sync':
             return self.hub('directory_update', projects=req['projects'], expected_revision=req['expected_revision'])
-        if op in ('recipient_list', 'recipient_select', 'recipient_clear', 'recovery_grant', 'recovery_revoke'):
+        if op in ('recipient_list', 'recipient_resume', 'recipient_select', 'recipient_clear',
+                  'recovery_grant', 'recovery_revoke'):
             if any(k in req for k in ('service_id', 'service_token')):
                 raise HubError('unauthorized', 'service credentials cannot manage recipient selection')
             if req.get('conversation') or req.get('session') or req.get('as'):

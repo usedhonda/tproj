@@ -200,11 +200,29 @@ def relay(upstream, directory, parent):
 
 
 _STOCK_RESUME_POLICY = ('-s', 'danger-full-access', '-a', 'never', '--search')
+CLIENT_CONFIG = Path.home() / '.config/tproj/msg-client.json'
+
+
+def verified_thread(cwd):
+    """Ask the owner Host which verified conversation this project pane reopens."""
+    try:
+        socket_path = json.loads(CLIENT_CONFIG.read_text(encoding='utf-8'))['socket']
+        with socket.socket(socket.AF_UNIX) as connection:
+            connection.settimeout(3)
+            connection.connect(socket_path)
+            connection.sendall((json.dumps({'op': 'recipient_resume', 'path': str(cwd)}) + '\n').encode())
+            with connection.makefile('rb') as stream:
+                reply = json.loads(stream.readline(65536))
+        thread = reply['result']['native_id'] if reply.get('ok') else None
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    return thread if isinstance(thread, str) and _NATIVE_THREAD_ID.fullmatch(thread) else None
 
 
 def managed_args(args, connection):
     """Remove only the stock overrides when they duplicate daemon policy."""
-    if tuple(args) != ('resume', *_STOCK_RESUME_POLICY):
+    thread = list(args[1:2]) if len(args) > 1 and _NATIVE_THREAD_ID.fullmatch(args[1]) else []
+    if tuple(args) != ('resume', *thread, *_STOCK_RESUME_POLICY):
         if any(arg.split('=', 1)[0] in (
                 '--sandbox', '--ask-for-approval', '--permissions', '--permission-profile',
                 '--full-auto', '--dangerously-bypass-approvals-and-sandbox', '--yolo',
@@ -235,15 +253,21 @@ def managed_args(args, connection):
             or config.get('approval_policy') != 'never'
             or any(config.get(key) is not None for key in ('default_permissions', 'permissions', 'permission_profile'))):
         raise ValueError('managed Codex daemon policy is not equivalent')
-    return ['resume', '--search']
+    return ['resume', *thread, '--search']
 
 
 def launch(argv):
     """Use the existing Codex daemon when supported; ordinary CLI remains optional."""
-    # Older stock launchers may still be installed. Do not let their default
-    # select a thread before the operator sees the project-scoped picker.
+    # Older stock launchers may still be installed. Their newest-session default
+    # can pick a background thread, so never let it choose the conversation.
     if tuple(argv[1:]) in (('resume', '--last'), ('resume', '--last', *_STOCK_RESUME_POLICY)):
         argv = [*argv[:2], *argv[3:]]
+    # A stock resume reopens the owner-verified MSG conversation by ID; without
+    # one (new project, Host unavailable) the project-scoped picker opens.
+    if tuple(argv[1:]) in (('resume',), ('resume', *_STOCK_RESUME_POLICY)):
+        thread = verified_thread(Path.cwd())
+        if thread:
+            argv = [argv[0], 'resume', thread, *argv[2:]]
     try:
         if any(arg in ('--remote', '--no-daemon') or arg.startswith('--remote=') for arg in argv[1:]):
             raise ValueError('explicit transport')

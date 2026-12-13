@@ -265,6 +265,31 @@ def reply_authorized(h, sender, original, message):
                 and proof['actor_endpoint'] == sender['endpoint_id'])
 
 
+def resume_thread(h, host, path):
+    """Read-only: the conversation a new Codex pane in this project should reopen.
+
+    An explicit recipient selection wins; otherwise the most recently live
+    owner-verified terminal conversation. Never a guess from the newest session
+    file, which can be a background or approval thread in the same directory.
+    """
+    if not isinstance(path, str) or not path.startswith('/'):
+        raise HubError('invalid_request', 'absolute project path required')
+    project = h._row('SELECT project_id FROM projects WHERE host_id=? AND path=?', (host, path))
+    party = project and h._row("SELECT * FROM participants WHERE participant_id=? AND host_id=?",
+                               (project['project_id'] + ':cdx', host))
+    if not party:
+        return dict(target=None, native_id=None)
+    pref = h._row('SELECT candidate FROM recipient_preferences WHERE participant_id=?', (party['participant_id'],))
+    chosen = pref and pref['candidate'] and h._row(
+        'SELECT native_id FROM recipient_candidates WHERE candidate=? AND participant_id=?',
+        (pref['candidate'], party['participant_id']))
+    if not chosen:
+        chosen = h._row("SELECT n.native_id FROM endpoints e JOIN endpoint_native n USING(endpoint_id) "
+                        "WHERE e.host_id=? AND e.participant_id=? AND e.platform='cdx' AND e.pane IS NOT NULL "
+                        "ORDER BY e.last_heartbeat DESC, e.endpoint_id LIMIT 1", (host, party['participant_id']))
+    return dict(target=party['address'], native_id=chosen['native_id'] if chosen else None)
+
+
 def dispatch(h, req):
     host = h._auth(req)
     op = req['op']
@@ -286,6 +311,8 @@ def dispatch(h, req):
                    'AND native_kind=? AND native_id=?',
                    (ep['endpoint_id'], ep['incarnation'], marker['native_kind'], marker['native_id']))
         return {'candidate': c['candidate']}
+    if op == 'recipient_resume':
+        return resume_thread(h, host, req.get('path'))
     if req.get('actor_operator') is not None and op in ('recovery_read', 'recovery_reply'):
         raise HubError('unauthorized', 'recovery consumption requires the authorized native caller')
     actor = _actor(h, host, req.get('actor_endpoint'), req.get('actor_operator'))
