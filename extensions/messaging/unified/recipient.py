@@ -268,10 +268,14 @@ def reply_authorized(h, sender, original, message):
                 and proof['actor_endpoint'] == sender['endpoint_id'])
 
 
+def foreground_key(host, party):
+    return 'tui_foreground:' + json.dumps([host, party], separators=(',', ':'))
+
+
 def resume_thread(h, host, path):
     """Read-only: the conversation a new Codex pane in this project should reopen.
 
-    An explicit recipient selection wins; otherwise the most recently live
+    An explicit recipient selection wins; otherwise the last foreground
     owner-verified terminal conversation. Never a guess from the newest session
     file, which can be a background or approval thread in the same directory.
     """
@@ -292,10 +296,16 @@ def resume_thread(h, host, path):
     chosen = pref and pref['candidate'] and h._row(
         'SELECT native_id FROM recipient_candidates WHERE candidate=? AND participant_id=?',
         (pref['candidate'], party['participant_id']))
-    if not chosen:
-        chosen = h._row("SELECT n.native_id FROM endpoints e JOIN endpoint_native n USING(endpoint_id) "
-                        "WHERE e.host_id=? AND e.participant_id=? AND e.platform='cdx' AND e.pane IS NOT NULL "
-                        "ORDER BY e.last_heartbeat DESC, e.endpoint_id LIMIT 1", (host, party['participant_id']))
+    if not (pref and pref['candidate']):
+        args = (host, party['participant_id'])
+        history = ("SELECT DISTINCT n.native_id FROM endpoints e JOIN endpoint_native n USING(endpoint_id) "
+                   "WHERE e.host_id=? AND e.participant_id=? AND e.platform='cdx' AND e.pane IS NOT NULL ")
+        saved = h._row("SELECT value FROM metadata WHERE key=?", (foreground_key(*args),))
+        if saved:
+            chosen = h._row(history + "AND e.endpoint_id=?", (*args, saved['value']))
+        else:
+            rows = h.db.execute(history + "LIMIT 2", args).fetchall()
+            chosen = rows[0] if len(rows) == 1 else None
     return dict(target=party['address'], native_id=chosen['native_id'] if chosen else None)
 
 

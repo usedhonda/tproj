@@ -72,16 +72,15 @@ register_workspace_messaging_projects() {
     [[ -n "${PROJECT_ALIASES[$i]}" ]] && args+=(--alias "${PROJECT_ALIASES[$i]}")
   done
   "$runtime_setup" activate || echo "tproj: messaging activation needs attention; the core workspace remains available." >&2
-  # Once panes have had time to bind their conversations, notify about any that
-  # run but cannot receive messages, so the operator is not the detector.
+  if [[ ${#args[@]} -gt 0 ]]; then
+    "$runtime_setup" register "${args[@]}" || echo "tproj: messaging directory sync needs attention; the core workspace remains available." >&2
+  fi
   local msg_check
   msg_check="$(runtime_bin_path tproj-msg-check 2>/dev/null || true)"
   if [[ -n "$msg_check" && -x "$msg_check" ]]; then
-    (sleep 120; "$msg_check" --notify) >/dev/null 2>&1 </dev/null &
+    "$msg_check" --operator --notify >/dev/null 2>&1 </dev/null &
     disown 2>/dev/null || true
   fi
-  [[ ${#args[@]} -gt 0 ]] || return 0
-  "$runtime_setup" register "${args[@]}" || echo "tproj: messaging directory sync needs attention; the core workspace remains available." >&2
 }
 
 run_rebalance_workspace() {

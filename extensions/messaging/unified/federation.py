@@ -275,6 +275,9 @@ class FederatedHub(Hub):
         addresses = sorted(wanted) if req.get('addresses') is not None or req.get('authorized_targets') is not None else None
         if addresses == []:
             return {'participants': [], 'checked_at': self._now(), 'complete': True}
+        return self._federated_targets(req, wanted, addresses)
+
+    def _federated_targets(self, req, wanted, addresses):
         candidates, partial = {}, False
         known = {'ready', 'no_recipient', 'endpoint_unavailable', 'ambiguous_target',
                  'maintenance', 'unknown_target', 'identity_rejected', 'unavailable'}

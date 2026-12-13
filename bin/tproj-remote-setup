@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Explicit remote provisioning; never stop tmux, agent sessions, or a loaded restore job.
-# `check` only reports drift of the shared skills and Claude allow rules; it installs nothing.
+# `check` only reports runtime, skill and allow-rule drift; it installs nothing.
 set -euo pipefail
 mode=add
 if [[ "${1:-}" == add || "${1:-}" == check ]]; then mode="$1"; shift; fi
@@ -35,12 +35,31 @@ else:
 # classifier, and a classifier outage then stops it from messaging at all.
 allow_rules=['Bash(tproj-msg:*)','Bash(tproj-role:*)']
 
+files={}
+for name in ('tproj','tproj-cli-update','tproj-msg-check','tproj-topology','tproj-remote-host','tproj-remote-cache','tproj-role-query','tproj-msg-runtime'):
+    files['bin/'+name]=root/'bin'/name
+files['bin/tproj-msg']=wrapper
+files['bin/tproj-task']=task_artifacts['tproj_task']
+files['bin/tproj-task-cache.sh']=task_artifacts['tproj_task_cache']
+for name in ('tproj_topology.py','tproj-common.sh','tproj-model-role.sh'):
+    files['bin/lib/'+name]=root/'bin/lib'/name
+library=root/'extensions/messaging/unified'
+if not library.is_dir(): library=root/'lib/tproj-msg-unified'
+import runpy
+for name in runpy.run_path(str(library/'install.py'))['ALLOWLIST']:
+    files['lib/tproj-msg-unified/'+name]=library/name
+
 if mode=='check':
     probe=r'''
 import hashlib, json, os, pathlib, sys
 home=pathlib.Path.home()
 wrapper=home/'bin/tproj-msg'
-out={'skills':{},'allow':[],
+artifacts={}
+for name in sys.argv[2].split(','):
+    path=home/name
+    if path.is_file() and (not name.startswith('bin/tproj') or os.access(path,os.X_OK)):
+        artifacts[name]=hashlib.sha256(path.read_bytes()).hexdigest()
+out={'artifacts':artifacts,'skills':{},'allow':[],
      'tproj_msg':hashlib.sha256(wrapper.read_bytes()).hexdigest() if wrapper.is_file() else None,
      'tproj_msg_executable':os.access(wrapper,os.X_OK)}
 for name,path in (('tproj_task',home/'bin/tproj-task'),('tproj_task_cache',home/'bin/tproj-task-cache.sh')):
@@ -56,9 +75,11 @@ except Exception:
     pass
 print(json.dumps(out))
 '''
-    result=subprocess.run(ssh+['python3 - '+shlex.quote(','.join(skills))],input=probe,check=True,timeout=15,stdout=subprocess.PIPE,text=True)
+    checked={k:v for k,v in files.items() if k not in ('bin/tproj-msg','bin/tproj-task','bin/tproj-task-cache.sh')}
+    result=subprocess.run(ssh+['python3 - '+shlex.quote(','.join(skills))+' '+shlex.quote(','.join(checked))],input=probe,check=True,timeout=15,stdout=subprocess.PIPE,text=True)
     remote=json.loads(result.stdout)
-    drift=[]
+    drift=[name+': missing, changed or not executable' for name,path in checked.items()
+           if remote.get('artifacts',{}).get(name)!=hashlib.sha256(path.read_bytes()).hexdigest()]
     for name,source in skills.items():
         want=hashlib.sha256(source.read_bytes()).hexdigest()
         for agent in ('.claude','.codex'):
@@ -85,18 +106,6 @@ print(json.dumps(out))
     print(f'{alias}: '+('no drift' if not drift else f'{len(drift)} drift item(s); run tproj-remote-setup add {alias}'))
     raise SystemExit(1 if drift else 0)
 
-files={}
-for name in ('tproj','tproj-cli-update','tproj-topology','tproj-remote-host','tproj-remote-cache','tproj-role-query','tproj-msg-runtime'):
-    files['bin/'+name]=root/'bin'/name
-files['bin/tproj-msg']=wrapper
-files['bin/tproj-task']=task_artifacts['tproj_task']
-files['bin/tproj-task-cache.sh']=task_artifacts['tproj_task_cache']
-for name in ('tproj_topology.py','tproj-common.sh','tproj-model-role.sh'):
-    files['bin/lib/'+name]=root/'bin/lib'/name
-library=root/'extensions/messaging/unified'
-if not library.is_dir(): library=root/'lib/tproj-msg-unified'
-for name in ('cli.py','host.py','hub.py','identity.py','protocol.py','policy.py','receipt.py','federation.py','directory.py','enrollment.py','repo_access.py','repo_access_policy.py','repo_write.py','runtime.py','terminal-guard.sh','terminal-parser.sh'):
-    files['lib/tproj-msg-unified/'+name]=library/name
 plist=root/'config/com.tproj.remote-host.plist'
 if not plist.exists(): plist=root/'.config/tproj/remote-host.plist'
 files['Library/LaunchAgents/com.tproj.remote-host.plist']=plist
@@ -112,7 +121,7 @@ subprocess.run(ssh+[check],check=True,timeout=12)
 subprocess.run(ssh+['umask 077; tar -xf - -C "$HOME"'],input=buf.getvalue(),check=True,timeout=30)
 command='''set -e
 export PATH="$HOME/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
-chmod 755 "$HOME/bin/tproj" "$HOME/bin/tproj-topology" "$HOME/bin/tproj-remote-host" "$HOME/bin/tproj-msg-runtime" "$HOME/bin/tproj-task" "$HOME/bin/tproj-task-cache.sh"
+chmod 755 "$HOME/bin/tproj-msg-check" "$HOME/bin/tproj-cli-update" "$HOME/bin/tproj" "$HOME/bin/tproj-topology" "$HOME/bin/tproj-remote-host" "$HOME/bin/tproj-msg-runtime" "$HOME/bin/tproj-task" "$HOME/bin/tproj-task-cache.sh"
 uid=$(id -u)
 if ! launchctl print "gui/$uid/com.tproj.remote-host" >/dev/null 2>&1; then
  launchctl bootstrap "gui/$uid" "$HOME/Library/LaunchAgents/com.tproj.remote-host.plist"

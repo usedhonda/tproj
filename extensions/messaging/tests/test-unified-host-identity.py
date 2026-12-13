@@ -140,6 +140,7 @@ class UnifiedHostIdentityTest(unittest.TestCase):
                 h.refresh()
                 second = h.endpoints[0]['endpoint_id']
                 self.assertNotEqual(second, 'tui')
+                self.assertEqual(h.hub('recipient_resume', path=tmp)['native_id'], b)
                 send('new')
                 with self.assertRaisesRegex(HubError, 'not party'):
                     h.hub('query', message_id='old', endpoint_id=second)
@@ -148,6 +149,7 @@ class UnifiedHostIdentityTest(unittest.TestCase):
                 open_thread(5, a)
                 h.refresh()
                 third = h.endpoints[0]['endpoint_id']
+                self.assertEqual(h.hub('recipient_resume', path=tmp)['native_id'], a)
                 self.assertNotIn(third, {'tui', second})
                 self.assertEqual(h.hub('query', message_id='old', endpoint_id=third)['recipient_endpoint'], 'tui')
 

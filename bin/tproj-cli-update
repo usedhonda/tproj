@@ -20,6 +20,7 @@ def _launch(command):
         )
         os.execvp("sh", ["sh", "-c", prefix + command, "sh",
                          sys.executable, str(binding), executable])
+    print("tproj MSG: binding helper or Codex executable unavailable. Using ordinary launch.", file=sys.stderr)
     os.execvp("sh", ["sh", "-c", command])
 
 

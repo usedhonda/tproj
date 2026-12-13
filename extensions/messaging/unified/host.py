@@ -201,7 +201,14 @@ class Host:
                 or str(process['pid_start']) != str(ep.get('pid_start'))
                 or not any(token in str(process.get('command', '')).lower() for token in ('codex', 'openai'))):
             raise HubError('identity_rejected', 'discovered process incarnation changed')
-        self.hub('native_attest', **native, observed_header=True)
+        from tui_binding import relay_path
+        foreground = bool(ep.get('pane') and (relay_path(process['command'])
+                          or not (ep.get('thread_id') or ep.get('session_id'))))
+        if foreground:
+            from identity import observe_tui_native
+            if observe_tui_native(ep)['thread_id'] != nid:
+                raise HubError('identity_rejected', 'terminal changed during attestation')
+        self.hub('native_attest', **native, observed_header=True, foreground=foreground)
 
     def _handoff_dead_native(self, old, discovered, proof):
         """Owner-service-only continuity; True means do not legacy-retire old.
@@ -249,7 +256,8 @@ class Host:
             raise HubError('identity_rejected', 'replacement process incarnation changed')
         if nid != prior['native_id']:
             return False  # Independently verified different native cannot inherit originals.
-        self.hub('native_attest', **native)
+        foreground = bool(new.get('pane') and not (new.get('thread_id') or new.get('session_id')))
+        self.hub('native_attest', **native, observed_header=True, foreground=foreground)
         self.hub('native_handoff', old_endpoint=old['endpoint_id'], new_endpoint=new['endpoint_id'],
                  old_incarnation=old['incarnation'], new_incarnation=new['incarnation'],
                  native_kind=native['native_kind'], native_id=nid, dead_owner=proof)
@@ -946,6 +954,10 @@ class Host:
         op = req.get('op')
         if uid != os.getuid():
             raise HubError('identity_rejected', 'local UID mismatch')
+        if op == 'pane_health':
+            if set(req) != {'op'}:
+                raise HubError('identity_rejected', 'operator health takes no selectors or credentials')
+            return self.hub('pane_health')
         if op == 'diagnostic_identity':
             result = self.hub('diagnostic_identity', **{key: req[key] for key in ('active_only', 'endpoint_ids') if key in req})
             if req.get('native_storage') is True:
@@ -1654,7 +1666,7 @@ def main():
                         if not isinstance(request, dict):
                             raise HubError('invalid_request', 'request object required')
                         read_only = request.get('op') in ('diagnose', 'diagnostic_identity',
-                                                          'service_diagnose', 'messaging_capabilities', 'send_targets')
+                                                          'service_diagnose', 'messaging_capabilities', 'send_targets', 'pane_health')
                         host = Host(load_config_snapshot(args.config, strict=True), recover=False, read_only=read_only)
                         result = success(host.dispatch(request, pid, uid))
                     except (HubError, IdentityError) as exc:
@@ -1672,11 +1684,22 @@ def main():
             slots.release()
     def delivery_loop():
         adapter = Host(config, recover=False)
+        checker = Path.home() / 'bin/tproj-msg-check'
+        previous, next_check, check = None, 0, None
         while True:
-            try: adapter.delivery_tick()
+            try:
+                adapter.delivery_tick()
+                # Coalesce pane changes and recheck after the binding grace period.
+                # No socket/SSH wait on the delivery thread or overlapping children.
+                current = frozenset(ep['endpoint_id'] for ep in adapter.endpoints if ep.get('pane'))
+                now = time.monotonic()
+                if check is None or check.poll() is not None:
+                    if (current != previous or now >= next_check) and checker.is_file():
+                        check = subprocess.Popen([sys.executable, str(checker), '--operator', '--notify'],
+                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                        previous, next_check = current, now + 120
             except (OSError, HubError, ValueError, subprocess.SubprocessError, sqlite3.Error): pass
             time.sleep(1)
-    threading.Thread(target=delivery_loop,daemon=True).start()
     def submission_loop():
         # Separate from caller threads and recipient delivery; reload grants on
         # every iteration. The work table contains only explicit new requests.
@@ -1694,6 +1717,7 @@ def main():
     threading.Thread(target=submission_loop,daemon=True).start()
     with socket.socket(socket.AF_UNIX) as server:
         server.bind(str(path)); os.chmod(path, 0o600); server.listen(16)
+        threading.Thread(target=delivery_loop,daemon=True).start()
         while True:
             conn, _ = server.accept()
             if not slots.acquire(blocking=False):

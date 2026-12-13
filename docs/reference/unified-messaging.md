@@ -1773,20 +1773,39 @@ an unanswered reservation. Once terminal I/O may have started, a failure remains
 uncertain until the original ID is reconciled. A desktop draft and terminal
 paste are independent inputs; this recheck is not atomic native presentation.
 Unavailable relay initialization leaves ordinary Codex startup available.
-New tproj Codex pane launches reopen the conversation MSG already delivers to.
-The managed launcher asks the owner Host (`recipient_resume`, read-only, by
-the pane's project path) for the explicitly selected recipient conversation,
-else the most recently live owner-verified terminal conversation of that
-project, and resumes it by exact ID. The pane's resolved cwd also matches a
-registered project path that is a symlink to it. Only when there is none (a new project,
-or the Host is unavailable) does the project-scoped session picker open.
-About two minutes after a workspace start, `tproj` runs `tproj-msg-check
---notify` in the background. It reads `tproj-msg targets --all --json` and
-reports every project pane with a recently seen session whose target is not
-`ready`, or is `ready` with a blocked presentation
-(`waiting_for_conversation_consumer`, `conversation_unverified`,
-`native_consumer_required`), as one macOS notification. It is read-only and
-repairs nothing; run it without `--notify` for the same list on the terminal.
+The launcher reports the failed stage without arguments, paths, IDs or bodies.
+Transient setup gets at most three attempts within a 15-second budget.
+Policy mismatch, invalid version evidence and missing dependencies do not
+trigger retries. Only an unsuccessful launcher-owned helper is reaped.
+A legacy interactive CLI header with originator `codex_cli_rs` requires
+source `cli`, equal session and native IDs and absent thread_source. Header
+compatibility retains live process, project, ownership and unique-file checks.
+It grants no task approval or authority to read another conversation.
+
+Explicit fresh or ID-based launches retain their meaning. For stock resume,
+the owner Host resolves the registered path (including its canonical symlink
+target). An explicit recipient preference wins, then the last verified
+foreground endpoint for that host and participant, then a single distinct
+historical terminal thread when no foreground record exists. Otherwise show
+the picker. Initial live TUI observation and verified switches update the
+Hub metadata pointer. Heartbeats, listings and background threads do not.
+This pointer guides launch only. Existing messages and sender rights never move.
+
+After directory registration the workspace starts a background check. The
+owner Host also checks on pane membership changes and every 120 seconds,
+with a single outstanding child. `tproj-msg-check` reads caller-scoped
+targets. Explicit `--operator` requests the owner-only read-only
+`pane_health` summary over the same-UID socket. It accepts no selectors or
+service credentials and returns no bodies, endpoint IDs or paths. A failed
+caller check never falls back to operator access. Exit 0 means no known block
+among recently observed project sessions, 1 reports problems, and 2 reports
+partial or unavailable coverage while preserving known problems.
+`--notify` suppresses unchanged warnings until recovery. Admission and
+presentation remain distinct. Neither proves consumption or a reply.
+The GUI seed checks the launcher, updater and checker. Remote add and check
+use the unified installer manifest. Upgrade the Hub before the Host and keep
+the CLI cohort together. Older services can report incomplete coverage.
+Rollback restores code only and preserves all mail, configuration and bindings.
 Launches never infer the conversation from the most recently used session,
 which can be a background or approval thread in the same directory.
 Reattaching to a live pane leaves its conversation open. Explicit native IDs

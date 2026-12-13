@@ -227,6 +227,10 @@ class Hub:
         if old and (old["native_kind"] != kind or old["native_id"] != native):
             raise HubError("identity_rejected", "endpoint native identity is immutable")
         self.db.execute("INSERT OR IGNORE INTO endpoint_native VALUES(?,?,?)", (ep["endpoint_id"], kind, native))
+        if (not old and ep['platform'] == 'cdx' and ep['pane'] and req.get('observed_header') is True
+                and req.get('foreground') is True):
+            self.db.execute("INSERT OR REPLACE INTO metadata(key,value) VALUES(?,?)",
+                            (recipient.foreground_key(host, ep['participant_id']), ep['endpoint_id']))
         return {"endpoint_id": ep["endpoint_id"]}
 
     def _handoff_native_delivery(self, req, *, dead_owner):
@@ -487,7 +491,7 @@ class Hub:
                                          'pid', 'pid_start', 'runtime_id', 'platform')}
             fresh_id = str(uuid.uuid4())
             result = self.register(dict(req, **fields, endpoint_id=fresh_id))
-            self.attest_native(dict(req, endpoint_id=fresh_id, native_kind='thread_id', observed_header=True))
+            self.attest_native(dict(req, endpoint_id=fresh_id, native_kind='thread_id', observed_header=True, foreground=True))
             recipient.dispatch(self, dict(req, op='recipient_observe', observed_endpoint=fresh_id))
             self.db.execute('UPDATE endpoints SET retired=1 WHERE endpoint_id=?', (old['endpoint_id'],))
             self._commit()
@@ -602,6 +606,24 @@ class Hub:
         rows = self.target_status(dict(req, addresses=sorted(parties)))['participants']
         return {'participants': [dict(r, kind=parties[r['address']]['kind'],
             **self.target_profile(parties[r['address']])) for r in rows]}
+
+    def pane_health(self, req):
+        host = self._auth(req)
+        if self.config.get('host_id', host) != host:
+            raise HubError('unauthorized', 'owner host required')
+        if hasattr(self, '_federated_targets'):
+            result = self._federated_targets(req, {}, None)
+        else:
+            result = dict(self.target_directory(req), complete=True, checked_at=self._now())
+        rows = []
+        for item in result['participants']:
+            row = {k: item[k] for k in ('address', 'entity_type', 'state', 'presentation', 'available') if k in item}
+            if item.get('entity_type') == 'project_session':
+                row['sessions'] = [{k: s.get(k) for k in ('last_seen', 'selected')} for s in item['sessions']]
+            elif item.get('state') != 'ambiguous_target':
+                continue
+            rows.append(row)
+        return dict(result, participants=rows)
 
     def send_targets(self, req):
         candidates = self._target_candidates(req, self.directory_list())
@@ -1479,6 +1501,7 @@ class Hub:
         if op in ('messaging_capabilities', 'peer_messaging_capabilities'):
             return self.messaging_capabilities(req)
         if op == 'diagnostic_identity': return self.diagnostic_identity(req)
+        if op == 'pane_health': return self.pane_health(req)
         if op == 'send_targets': return self.send_targets(req)
         if op == 'target_status': return self.target_status(req)
         if op == "task_capabilities":
@@ -1600,7 +1623,7 @@ def main(argv=None):
     if factory is Hub:
         import threading
         def dispatch(req):
-            ro = req.get('op') in ('diagnose', 'peer_diagnose', 'diagnostic_identity', 'messaging_capabilities', 'peer_messaging_capabilities', 'submission_status', 'query_local', 'diagnose_local', 'send_targets', 'target_status', 'peer_target_directory')
+            ro = req.get('op') in ('diagnose', 'peer_diagnose', 'diagnostic_identity', 'messaging_capabilities', 'peer_messaging_capabilities', 'submission_status', 'query_local', 'diagnose_local', 'pane_health', 'send_targets', 'target_status', 'peer_target_directory')
             instance=factory(args.db,args.config, read_only=ro)
             try: return instance.dispatch(req)
             finally: instance.close()
@@ -1609,7 +1632,7 @@ def main(argv=None):
     else:
         import threading
         def dispatch(req):
-            ro = req.get('op') in ('diagnose', 'peer_diagnose', 'diagnostic_identity', 'messaging_capabilities', 'peer_messaging_capabilities', 'submission_status', 'query_local', 'diagnose_local', 'send_targets', 'target_status', 'peer_target_directory')
+            ro = req.get('op') in ('diagnose', 'peer_diagnose', 'diagnostic_identity', 'messaging_capabilities', 'peer_messaging_capabilities', 'submission_status', 'query_local', 'diagnose_local', 'pane_health', 'send_targets', 'target_status', 'peer_target_directory')
             instance=factory(args.db,args.config, read_only=ro)
             try: return instance.dispatch(req)
             finally: instance.close()

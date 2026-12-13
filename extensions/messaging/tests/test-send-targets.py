@@ -89,6 +89,21 @@ class SendTargetsTest(unittest.TestCase):
                 self.assertFalse(rows['b.cdx']['available'])
                 self.assertEqual(rows['b.cdx']['state'], 'route_unverified')
 
+    def test_operator_health_has_no_identity_or_mailbox_and_cannot_accept_selectors(self):
+        h = Host({'host_id': 'a', 'journal': str(Path(self.tmp.name) / 'health.db')}, recover=False)
+        self.addCleanup(h.db.close)
+        h.hub = lambda op, **kw: self.hubs['a'].dispatch(dict(kw, op=op, host_id='a', host_token='ta'))
+        req = dict(op='pane_health')
+        result = h.dispatch(req, 1, os.getuid())
+        self.assertTrue(result['complete'])
+        self.assertEqual({r['address'] for r in result['participants']}, set(self.rows()))
+        self.assertNotIn('session_id', json.dumps(result))
+        for key in ('service_token', 'as', 'conversation', 'session', 'endpoint_id'):
+            with self.assertRaises(HubError):
+                h.dispatch(dict(req, **{key:'x'}), 1, os.getuid())
+        with self.assertRaises(HubError):
+            h.dispatch(req, 1, os.getuid()+1)
+
     def test_host_uses_current_scope_not_request_or_consumer_cache(self):
         h = Host({'host_id': 'a', 'journal': str(Path(self.tmp.name) / 'host.db'),
             'services': {'muse': {'allowed_addresses': ['a.cdx']}}}, recover=False)

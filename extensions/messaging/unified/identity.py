@@ -200,6 +200,16 @@ _NATIVE_THREAD_ID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4
 CODEX_TUI_ROLLOUT_SOURCES = ('cli', 'vscode')
 
 
+def tui_header(meta, *, require_user=True):
+    # Pre-thread_source interactive CLI records carry the same ID twice.
+    # This is header validation only; never use it as proof of a live caller.
+    if meta.get('originator') == 'codex_cli_rs':
+        return (meta.get('source') == 'cli' and 'thread_source' not in meta
+                and bool(meta.get('id')) and meta.get('session_id') == meta['id'])
+    return (meta.get('originator') == 'codex-tui' and meta.get('source') in CODEX_TUI_ROLLOUT_SOURCES
+            and meta.get('thread_source', None if require_user else 'user') == 'user')
+
+
 def _native_rollout_metadata(thread_id: str, sessions_root: Path) -> list[dict[str, Any]]:
     """Read one exact Codex TUI session header as bounded local evidence."""
     if (not _NATIVE_THREAD_ID.fullmatch(thread_id) or sessions_root.is_symlink()
@@ -634,9 +644,7 @@ def observe_tui_native(endpoint, *, sessions_root=None, inspect_process=_process
                 native = meta.get('id', '')
                 if (header.get('type') != 'session_meta' or not _NATIVE_THREAD_ID.fullmatch(native)
                         or not path.name.endswith('-' + native + '.jsonl')
-                        or meta.get('originator') != 'codex-tui'
-                        or meta.get('source') not in CODEX_TUI_ROLLOUT_SOURCES
-                        or meta.get('thread_source', 'user') != 'user'
+                        or not tui_header(meta, require_user=False)
                         or not endpoint.get('project_path')
                         or _canonical(meta.get('cwd')) != _canonical(endpoint['project_path'])):
                     continue

@@ -64,6 +64,18 @@ class SharedTuiBindingTest(unittest.TestCase):
                 execute.assert_called_once_with('codex', ['codex', 'resume', OTHER])
                 lookup.assert_called_once()
 
+    def test_only_transient_probes_retry_and_fallback_warns_once(self):
+        from unittest.mock import patch
+        from io import StringIO
+        m = 'extensions.messaging.unified.tui_binding'
+        with patch(m + '.subprocess.check_output', side_effect=[TimeoutError(), TimeoutError(), b'{}']) as probe, \
+                patch(m + '.time.sleep'), patch(m + '.os.execvp') as execute, patch('sys.stderr', new_callable=StringIO) as output:
+            launch(['codex', 'resume', OTHER])
+            self.assertEqual(probe.call_count, 3)
+            self.assertEqual(output.getvalue().count('version_probe'), 1)
+            self.assertNotIn(OTHER, output.getvalue())
+            execute.assert_called_once_with('codex', ['codex','resume',OTHER])
+
     def test_explicit_thread_keeps_daemon_policy_rewrite(self):
         from unittest.mock import Mock
 
@@ -180,7 +192,13 @@ class RecipientRecoveryTest(unittest.TestCase):
         self.h.db.execute("UPDATE endpoints SET last_heartbeat=? WHERE endpoint_id='other-pane'", (self.clock,))
         self.assertEqual(resume('/project')['native_id'], OTHER)
         self.h.db.execute('DELETE FROM recipient_preferences')
-        self.assertEqual(resume('/project')['native_id'], NATIVE)
+        self.assertIsNone(resume('/project')['native_id'])  # heartbeat is not a foreground open
+        self.register('managed', 'b', 'p:cdx', '%5')
+        self.call('native_attest', endpoint_id='managed', native_kind='thread_id', native_id=OTHER,
+                  observed_header=True, foreground=True)
+        self.h.db.execute("UPDATE endpoints SET retired=1 WHERE endpoint_id='managed'")
+        self.h.db.execute("UPDATE endpoints SET last_heartbeat=99999 WHERE endpoint_id='other-pane'")
+        self.assertEqual(resume('/project')['native_id'], OTHER)
 
     def test_selection_resolves_only_new_submit_and_does_not_rewrite_old_authority(self):
         original = tuple(self.h.db.execute("SELECT * FROM messages WHERE message_id='original'").fetchone())
@@ -504,6 +522,16 @@ class TuiObservationTest(unittest.TestCase):
             process = lambda _: dict(uid=os.getuid(), pid_start=1, command='node codex.js resume --last')
             self.assertEqual(observe_tui_native(ep, sessions_root=root, inspect_process=process,
                 descendants=lambda _: [], open_files=lambda _: [str(f)]), {'thread_id':NATIVE})
+            legacy = dict(id=NATIVE, session_id=NATIVE, source='cli', originator='codex_cli_rs', cwd=str(Path(tmp).resolve()))
+            for header in (dict(legacy, session_id=OTHER), dict(legacy, thread_source='subagent'),
+                           dict(legacy, source='vscode'), legacy):
+                f.write_text(json.dumps(dict(type='session_meta', payload=header))+'\n')
+                read = lambda: observe_tui_native(ep, sessions_root=root, inspect_process=process,
+                    descendants=lambda _: [], open_files=lambda _: [str(f)])
+                if header == legacy:
+                    self.assertEqual(read(), {'thread_id': NATIVE})
+                else:
+                    with self.assertRaises(IdentityError): read()
             with self.assertRaises(IdentityError):
                 observe_tui_native(dict(ep, project_path='/different'), sessions_root=root,
                     inspect_process=process, descendants=lambda _: [], open_files=lambda _: [str(f)])

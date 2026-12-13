@@ -1,63 +1,122 @@
 #!/usr/bin/env python3
-"""List AI panes that are running but cannot be shown new MSG messages.
-
-Read-only. Uses `tproj-msg targets --all --json`, which covers every federated
-host. A pane counts as running when one of its sessions was seen recently.
-Exit status: 0 all deliverable, 1 problems found, 2 check unavailable.
-`--notify` also raises one macOS notification when problems are found.
-"""
+"""Check fresh project routes. Exit 0 clear, 1 problems, 2 incomplete."""
+import fcntl
 import json
+import math
+import os
+from pathlib import Path
 import subprocess
 import sys
 import time
 
 FRESH_SEC = 120
-# Routing is fine but the conversation cannot present yet.
 BLOCKED_PRESENTATION = {'waiting_for_conversation_consumer', 'conversation_unverified',
                         'native_consumer_required'}
 
 
-def problems(directory, now):
+def inspect_directory(directory, now):
+    rows = directory['participants']
+    if not isinstance(rows, list):
+        raise ValueError('invalid directory')
+    complete = directory.get('complete') is True
     found = []
-    for row in directory.get('participants', []):
-        if row.get('entity_type') != 'project_session':
-            continue
-        sessions = [s for s in row.get('sessions') or []
-                    if isinstance(s.get('last_seen'), (int, float)) and now - s['last_seen'] <= FRESH_SEC]
-        if not sessions:
-            continue  # Not running: nothing to deliver to, not a fault.
-        state, presentation = row.get('state'), row.get('presentation')
-        if state != 'ready':
-            found.append((row['address'], state))
-        elif presentation in BLOCKED_PRESENTATION:
-            found.append((row['address'], presentation))
-    return sorted(found)
+    for row in rows:
+        try:
+            address, state = row['address'], row['state']
+            if not isinstance(address, str) or not address or not isinstance(state, str) or not state:
+                raise ValueError()
+            if row.get('available') is not (state == 'ready'):
+                complete = False
+            if row.get('entity_type') != 'project_session':
+                if state == 'ambiguous_target':
+                    found.append((address, state))
+                elif row.get('entity_type') not in ('agent', 'service'):
+                    complete = False
+                continue
+            sessions = row['sessions']
+            if not isinstance(sessions, list):
+                raise ValueError()
+            fresh = []
+            for session in sessions:
+                stamp = session['last_seen']
+                if type(stamp) not in (int, float) or not math.isfinite(stamp) or stamp > now + 30:
+                    complete = False
+                elif now - stamp <= FRESH_SEC:
+                    fresh.append(session)
+            if not fresh:
+                continue
+            presentation = row.get('presentation')
+            if state != 'ready':
+                found.append((address, state))
+            elif presentation in BLOCKED_PRESENTATION:
+                found.append((address, presentation))
+            elif presentation is not None:
+                complete = False
+            elif len(fresh) > 1 and sum(s.get('selected') is True for s in fresh) != 1:
+                found.append((address, 'ambiguous_target'))
+        except (KeyError, AttributeError, TypeError, ValueError, OverflowError):
+            complete = False
+    return sorted(found), complete
+
+
+def notify(found, complete):
+    cache = Path.home() / '.cache/tproj'
+    cache.mkdir(mode=0o700, parents=True, exist_ok=True)
+    fd = os.open(cache / 'msg-health.json', os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, 'r+') as state:
+        fcntl.flock(state, fcntl.LOCK_EX)
+        previous = state.read()
+        current = json.dumps([found, complete])
+        if current == previous:
+            return
+        if found or not complete:
+            text = ', '.join(f'{a} ({s})' for a, s in found)[:500]
+            if not complete:
+                text = 'Check incomplete. ' + text
+            subprocess.run(['osascript', '-e', 'on run argv', '-e',
+                            'display notification (item 1 of argv) with title "tproj MSG"',
+                            '-e', 'end run', text], capture_output=True, timeout=10, check=True)
+        state.seek(0)
+        state.write(current)
+        state.truncate()
+        state.flush()
 
 
 def main(argv):
-    notify = argv[1:] == ['--notify']
-    if argv[1:] not in ([], ['--notify']):
-        print('usage: tproj-msg-check [--notify]', file=sys.stderr)
+    args = argv[1:]
+    if set(args) - {'--operator', '--notify'}:
+        print('usage: tproj-msg-check [--operator] [--notify]', file=sys.stderr)
         return 2
+    found, complete = [], False
     try:
-        out = subprocess.run(['tproj-msg', 'targets', '--all', '--json'], capture_output=True,
-                             text=True, timeout=90, check=True).stdout
-        found = problems(json.loads(out), time.time())
-    except (OSError, ValueError, subprocess.SubprocessError, AttributeError, TypeError) as exc:
+        if '--operator' in args:
+            sys.path.insert(0, str(Path.home() / 'lib/tproj-msg-unified'))
+            import cli
+            try:
+                directory = cli.rpc(cli.config()['socket'], {'op': 'pane_health'})
+            except cli.ClientError:
+                raise ValueError('operator check unavailable') from None
+        else:
+            out = subprocess.run(['tproj-msg', 'targets', '--all', '--json'], capture_output=True,
+                                 text=True, timeout=90, check=True).stdout
+            directory = json.loads(out)
+        found, complete = inspect_directory(directory, time.time())
+    except (OSError, ImportError, KeyError, ValueError, subprocess.SubprocessError, AttributeError, TypeError) as exc:
         print(f'tproj-msg-check: unavailable ({type(exc).__name__})', file=sys.stderr)
-        return 2
-    if not found:
-        print('tproj-msg-check: every running AI pane can receive messages')
-        return 0
     for address, reason in found:
         print(f'{address}\t{reason}')
-    if notify:
-        names = ', '.join(address for address, _ in found)
-        text = f'{len(found)} running agent(s) cannot receive messages: {names}'
-        subprocess.run(['osascript', '-e', 'on run argv', '-e',
-                        'display notification (item 1 of argv) with title "tproj MSG"',
-                        '-e', 'end run', text], capture_output=True, timeout=10, check=False)
-    return 1
+    if '--notify' in args:
+        try:
+            notify(found, complete)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            print('tproj-msg-check: notification unavailable', file=sys.stderr)
+            return 2
+    if not complete:
+        print('tproj-msg-check: incomplete coverage', file=sys.stderr)
+        return 2
+    if not found:
+        print('tproj-msg-check: no known routing blocks for recently observed project sessions')
+    return int(bool(found))
 
 
 if __name__ == '__main__':

@@ -75,9 +75,9 @@ class Binding:
             if (isinstance(thread, dict) and 'error' not in value
                     and isinstance(thread.get('id'), str) and _NATIVE_THREAD_ID.fullmatch(thread['id'])
                     and isinstance(thread.get('cwd'), str) and Path(thread['cwd']).is_absolute()):
-                if not temporary:
+                if not temporary and thread.get('ephemeral') is not True:
                     self.current = {'thread_id': thread['id'], 'cwd': thread['cwd']}
-                elif (thread.get('ephemeral') is True and previous
+                elif (temporary and thread.get('ephemeral') is True and previous
                         and previous['thread_id'] != thread['id']):
                     # The TUI opens an auxiliary thread for structured work
                     # (e.g. title generation), then unsubscribes from it.
@@ -213,13 +213,16 @@ def verified_thread(cwd):
             connection.sendall((json.dumps({'op': 'recipient_resume', 'path': str(cwd)}) + '\n').encode())
             with connection.makefile('rb') as stream:
                 reply = json.loads(stream.readline(65536))
-        thread = reply['result']['native_id'] if reply.get('ok') else None
+        if not isinstance(reply, dict) or not reply.get('ok'):
+            raise ValueError('resume unavailable')
+        thread = reply['result']['native_id']
     except (OSError, ValueError, KeyError, TypeError):
+        print('tproj MSG: resume lookup unavailable. Choose a conversation.', file=sys.stderr)
         return None
     return thread if isinstance(thread, str) and _NATIVE_THREAD_ID.fullmatch(thread) else None
 
 
-def managed_args(args, connection):
+def managed_args(args, connection, *, until=float("inf")):
     """Remove only the stock overrides when they duplicate daemon policy."""
     thread = list(args[1:2]) if len(args) > 1 and _NATIVE_THREAD_ID.fullmatch(args[1]) else []
     if tuple(args) != ('resume', *thread, *_STOCK_RESUME_POLICY):
@@ -230,7 +233,7 @@ def managed_args(args, connection):
             raise ValueError('explicit Codex settings require ordinary launch')
         return args
 
-    deadline = time.monotonic() + 3
+    deadline = min(until, time.monotonic() + 3)
 
     def read(number, method, params):
         connection.send(json.dumps({'id': number, 'method': method, 'params': params}))
@@ -268,46 +271,76 @@ def launch(argv):
         thread = verified_thread(Path.cwd())
         if thread:
             argv = [argv[0], 'resume', thread, *argv[2:]]
-    try:
-        if any(arg in ('--remote', '--no-daemon') or arg.startswith('--remote=') for arg in argv[1:]):
-            raise ValueError('explicit transport')
-        version = json.loads(subprocess.check_output([argv[0], 'app-server', 'daemon', 'version'],
-                                                     stderr=subprocess.DEVNULL, timeout=3))
-        upstream = version['socketPath']
-        executable = Path(version['managedCodexPath'])
-        if (version['cliVersion'] != version['managedCodexVersion']
-                or not executable.is_absolute() or executable.name != 'codex'
-                or not os.access(executable, os.X_OK)):
-            raise ValueError('daemon has no matching native CLI')
-        unix_connect = queue_client()
-        from websockets.exceptions import WebSocketException
+    if any(arg in ('--remote', '--no-daemon') or arg.startswith('--remote=') for arg in argv[1:]):
+        return os.execvp(argv[0], argv)
+    until = time.monotonic() + 15
+    for attempt in range(3):
+        stage = 'version_probe'
         try:
-            with unix_connect(private_socket(upstream), uri='ws://localhost', open_timeout=1,
-                              close_timeout=.1, max_size=262144) as connection:
-                args = managed_args(argv[1:], connection)
-        except WebSocketException as exc:
-            raise QueueError('transport_unavailable') from exc
-        directory = Path(tempfile.mkdtemp(prefix='tproj-tui-', dir='/tmp'))
+            version = json.loads(subprocess.check_output([argv[0], 'app-server', 'daemon', 'version'],
+                                 stderr=subprocess.DEVNULL, timeout=min(3, until - time.monotonic())))
+            upstream = version['socketPath']
+            executable = Path(version['managedCodexPath'])
+            stage = 'daemon_version'
+            if (not version['cliVersion'] or version['cliVersion'] != version['managedCodexVersion']
+                    or not executable.is_absolute() or executable.name != 'codex'
+                    or not os.access(executable, os.X_OK)):
+                break
+            stage = 'dependency'
+            unix_connect = queue_client()
+            from websockets.exceptions import WebSocketException
+            stage = 'daemon_connection'
+            try:
+                with unix_connect(private_socket(upstream), uri='ws://localhost',
+                                  open_timeout=min(1, until - time.monotonic()),
+                                  close_timeout=.1, max_size=262144) as connection:
+                    stage = 'policy_check'
+                    args = managed_args(argv[1:], connection, until=until)
+            except WebSocketException as exc:
+                raise QueueError('transport_unavailable') from exc
+            stage = 'relay_start'
+            if time.monotonic() >= until:
+                break
+            path = _start_relay(upstream, until)
+        except (ValueError, KeyError, TypeError, ImportError, PermissionError):
+            break
+        except (OSError, QueueError, subprocess.SubprocessError) as exc:
+            if isinstance(exc, QueueError) and exc.code not in (
+                    'socket_unavailable', 'transport_unavailable', 'policy_read_unavailable'):
+                break
+            if attempt == 2 or until - time.monotonic() < .5:
+                break
+            time.sleep(.2 * (attempt + 1))
+            continue
+        return os.execvp(str(executable), [str(executable), *args, '--remote', 'unix://' + str(path)])
+    print(f'tproj MSG: {stage} failed. Starting ordinary Codex. Check tproj-msg-check.', file=sys.stderr)
+    return os.execvp(argv[0], argv)
+
+
+def _start_relay(upstream, until):
+    directory = Path(tempfile.mkdtemp(prefix='tproj-tui-', dir='/tmp'))
+    path = directory / 'rpc'
+    child = None
+    try:
         child = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), 'relay',
                                   upstream, str(directory), str(os.getpid())],
                                  stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        deadline = time.monotonic() + 3
-        path = directory / 'rpc'
+        deadline = min(until, time.monotonic() + 3)
         while child.poll() is None and time.monotonic() < deadline:
             if path.is_socket():
-                argv = [str(executable), *args, '--remote', 'unix://' + str(path)]
-                break
+                return path
             time.sleep(.04)
-        else:
-            if child.poll() is None:
-                child.terminate()
-                child.wait(timeout=1)
-            path.unlink(missing_ok=True)
-            if directory.exists():
-                directory.rmdir()
-    except (OSError, ValueError, KeyError, TypeError, QueueError, subprocess.SubprocessError):
-        pass
-    os.execvp(argv[0], argv)
+        raise TimeoutError('relay unavailable')
+    except BaseException:
+        if child is not None and child.poll() is None:
+            child.kill()
+            child.wait()
+        path.unlink(missing_ok=True)
+        try:
+            directory.rmdir()
+        except FileNotFoundError:
+            pass
+        raise
 
 
 if __name__ == '__main__':
