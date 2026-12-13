@@ -21,10 +21,7 @@ class CodexStartupUpdate(unittest.TestCase):
         self.helper = Path(isolated.name) / 'tproj-cli-update'
         source = (ROOT / 'bin/tproj-cli-update').read_text()
         self.helper.write_text(source.replace('/tmp/tproj-codex-launch-', isolated.name + '/launch-')
-                                     .replace('/tmp/tproj-cli-update-', isolated.name + '/update-')
-                                     .replace('Path.home() / ".local/share/tproj/codex"',
-                                              repr(isolated.name + '/codex-root').join(('Path(', ')'))))
-        self.codex_root = Path(isolated.name) / 'codex-root'
+                                     .replace('/tmp/tproj-cli-update-', isolated.name + '/update-'))
         self.helper.chmod(0o755)
 
     @staticmethod
@@ -142,52 +139,19 @@ class CodexStartupUpdate(unittest.TestCase):
             self.assertFalse(marker.exists())
             self.assertNotIn('codesign -s - -f', (ROOT / 'bin/tproj').read_text())
 
-    def _fake_npm(self, root, version):
-        npm = root / 'npm'
-        npm.write_text('#!/usr/bin/env python3\n'
-                       'import os, pathlib, sys\n'
-                       'pathlib.Path(os.environ["TRACE"]).open("a").write(" ".join(sys.argv[1:3]) + "\\n")\n'
-                       'if sys.argv[1] == "view": print(os.environ["VERSION"])\n'
-                       'if sys.argv[1] == "install":\n'
-                       '    b = pathlib.Path(sys.argv[4]) / "bin"; b.mkdir(parents=True)\n'
-                       '    (b / "codex").write_text("#!/bin/sh\\necho " + os.environ["VERSION"] + "\\n")\n'
-                       '    (b / "codex").chmod(0o755)\n')
-        npm.chmod(0o755)
-        return dict(os.environ, PATH=str(root) + ':' + os.environ['PATH'],
-                    TRACE=str(root / 'trace'), VERSION=version)
-
-    def test_codex_installs_side_by_side_while_codex_runs(self):
+    def test_codex_update_runs_even_while_codex_is_active(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            old = self.codex_root / '1.0.0'
-            stale = self.codex_root / '0.9.0'
-            for entry in (old, stale):
-                (entry / 'bin').mkdir(parents=True)
-                (entry / 'bin/codex').write_text('#!/bin/sh\n')
-            (self.codex_root / 'current').symlink_to('1.0.0')
-            ps = root / 'ps'  # A live pane still runs 1.0.0; nothing runs 0.9.0.
-            ps.write_text(f'#!/bin/sh\nprintf "codex\\nnode {old}/bin/codex resume\\n"\n')
-            ps.chmod(0o755)
-            env = self._fake_npm(root, '1.1.0')
-            result = subprocess.run([str(self.helper), '@openai/codex'], env=env,
-                                    capture_output=True, text=True, timeout=5)
+            trace = root / 'trace'
+            for name, body in {'npm': 'echo "npm $*" >> "$TRACE"', 'ps': 'printf "codex\\n"'}.items():
+                (root / name).write_text('#!/bin/sh\n' + body + '\n')
+                (root / name).chmod(0o755)
+            result = subprocess.run([str(self.helper), '@openai/codex'], env=dict(
+                os.environ, PATH=str(root) + ':' + os.environ['PATH'], TRACE=str(trace)),
+                capture_output=True, text=True, timeout=5)
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual(os.readlink(self.codex_root / 'current'), '1.1.0')
-            self.assertTrue((old / 'bin/codex').exists())
-            self.assertFalse(stale.exists())
-            self.assertEqual([p.name for p in self.codex_root.iterdir() if p.name.startswith('.')], [])
-            # Same published version again: no reinstall.
-            result = subprocess.run([str(self.helper), '@openai/codex'], env=env,
-                                    capture_output=True, text=True, timeout=5)
-            self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual((root / 'trace').read_text().splitlines(),
-                             ['view @openai/codex', 'install -g', 'view @openai/codex'])
-            # An unusable version string never touches the install.
-            env['VERSION'] = '../evil'
-            result = subprocess.run([str(self.helper), '@openai/codex'], env=env,
-                                    capture_output=True, text=True, timeout=5)
-            self.assertEqual(result.returncode, 1)
-            self.assertEqual(os.readlink(self.codex_root / 'current'), '1.1.0')
+            self.assertEqual(trace.read_text().splitlines(), ['npm update -g @openai/codex'])
+
     def test_remote_generated_update_failure_still_launches(self):
         remote = (ROOT / 'bin/tproj-remote-host').read_text()
         helper = re.search(r'^start_command\(\) \{.*?^\}', remote, re.M | re.S).group()
@@ -269,22 +233,6 @@ class CodexStartupUpdate(unittest.TestCase):
                     second.terminate()
                     second.wait()
 
-    def test_launch_prefers_current_side_by_side_codex(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            for name, version in (('fallback', 'path'), ('1.2.0', '1.2.0')):
-                (root / name).mkdir(exist_ok=True)
-            (root / 'fallback/codex').write_text('#!/bin/sh\necho path\n')
-            (root / 'fallback/codex').chmod(0o755)
-            (self.codex_root / '1.2.0/bin').mkdir(parents=True)
-            (self.codex_root / '1.2.0/bin/codex').write_text('#!/bin/sh\necho 1.2.0\n')
-            (self.codex_root / '1.2.0/bin/codex').chmod(0o755)
-            env = dict(os.environ, HOME=str(root), PATH=str(root / 'fallback') + ':/usr/bin:/bin')
-            run = lambda: subprocess.run([str(self.helper), '--launch', 'codex'], env=env,
-                                         capture_output=True, text=True, timeout=5).stdout.strip()
-            self.assertEqual(run(), 'path')
-            (self.codex_root / 'current').symlink_to('1.2.0')
-            self.assertEqual(run(), '1.2.0')
     def test_concurrent_packages_hold_lock_through_sign_and_failure(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

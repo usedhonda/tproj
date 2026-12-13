@@ -1,81 +1,15 @@
 #!/usr/bin/env python3
-"""Serialize startup agent updates and run managed Codex launches.
-
-Codex is installed side by side, one directory per version, and a launch uses
-the newest complete one. Running panes keep executing their own version's files,
-so an update never has to wait for every Codex to exit.
-"""
+"""Update the agent at startup (serialized), and run managed Codex launches."""
 import fcntl
 import os
 from pathlib import Path
-import re
 import shutil
 import subprocess
 import sys
-import tempfile
-
-CODEX_ROOT = Path.home() / ".local/share/tproj/codex"
-_VERSION = re.compile(r"\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?")
-
-
-def _codex_bin():
-    """The current side-by-side Codex bin directory, resolved to its version."""
-    current = CODEX_ROOT / "current"
-    try:
-        target = current.resolve(strict=True) / "bin"
-    except (OSError, RuntimeError):
-        return None
-    return target if (target / "codex").is_file() else None
-
-
-def _prune(keep, inherited):
-    """Remove other versions only when no process command line refers to them."""
-    try:
-        result = subprocess.run(["ps", "-axo", "command="], capture_output=True,
-                                text=True, check=False, pass_fds=inherited)
-    except (OSError, UnicodeError):
-        return
-    if result.returncode != 0 or not result.stdout.strip():
-        return
-    for entry in CODEX_ROOT.iterdir():
-        if entry.name in (keep, "current") or entry.is_symlink() or not entry.is_dir():
-            continue
-        if str(entry) + "/" not in result.stdout:
-            shutil.rmtree(entry, ignore_errors=True)
-
-
-def _update_codex(inherited):
-    """Install the published Codex into its own version directory, then switch."""
-    view = subprocess.run(["npm", "view", "@openai/codex", "version"], capture_output=True,
-                          text=True, check=False, pass_fds=inherited)
-    version = view.stdout.strip()
-    if view.returncode != 0 or not _VERSION.fullmatch(version):
-        return view.returncode or 1
-    CODEX_ROOT.mkdir(parents=True, exist_ok=True)
-    target = CODEX_ROOT / version
-    if not (target / "bin/codex").is_file():
-        staging = Path(tempfile.mkdtemp(prefix="." + version + "-", dir=CODEX_ROOT))
-        result = subprocess.run(["npm", "install", "-g", "--prefix", str(staging),
-                                 "@openai/codex@" + version], check=False, pass_fds=inherited)
-        if result.returncode != 0 or not (staging / "bin/codex").is_file():
-            shutil.rmtree(staging, ignore_errors=True)
-            return result.returncode or 1
-        if target.exists():  # An incomplete earlier attempt; nothing can run from it.
-            shutil.rmtree(target)
-        os.rename(staging, target)
-    link = CODEX_ROOT / f".current-{os.getpid()}"
-    link.unlink(missing_ok=True)
-    link.symlink_to(version)
-    os.replace(link, CODEX_ROOT / "current")
-    _prune(version, inherited)
-    return 0
 
 
 def _launch(command):
-    """Run a managed Codex command with the current side-by-side version first on PATH."""
-    current = _codex_bin()
-    if current:
-        os.environ["PATH"] = str(current) + os.pathsep + os.environ.get("PATH", "")
+    """Run a managed Codex command through the MSG TUI binding when installed."""
     binding = Path.home() / "lib/tproj-msg-unified/tui_binding.py"
     executable = shutil.which("codex")
     if binding.is_file() and executable:
@@ -115,11 +49,10 @@ def main():
         # Children retain the same locked open description if this helper dies
         # while npm or signing is still running (for example, a closed terminal).
         inherited_lock = (lock.fileno(),)
-        if sys.argv[1] == "@openai/codex":
-            returncode = _update_codex(inherited_lock)
-        else:
-            returncode = subprocess.run(["npm", "update", "-g", sys.argv[1]],
-                                        check=False, pass_fds=inherited_lock).returncode
+        # Always update: a running Codex keeps its loaded binary, and the next
+        # launch gets the new version.
+        returncode = subprocess.run(["npm", "update", "-g", sys.argv[1]],
+                                    check=False, pass_fds=inherited_lock).returncode
         if len(sys.argv) == 3:
             subprocess.run([sys.argv[2]], check=False, pass_fds=inherited_lock)
         return returncode
