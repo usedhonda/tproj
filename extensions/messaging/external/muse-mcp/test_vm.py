@@ -52,6 +52,23 @@ class VMTests(unittest.TestCase):
         self.assertNotIn('active', done['state']); self.assertEqual(done['state']['cursor'],8)
         self.assertEqual(vm_poll.decide(done['state'], {'pending':[], 'next_cursor':8}, 200)['decision'],'silent')
 
+    def test_stalled_first_row_does_not_hide_next_or_advance_cursor(self):
+        first, second = [dict(message_id=str(i), sequence=i, state='accepted', body='private') for i in (1,2)]
+        page = {'pending':[first,second], 'next_cursor':2}
+        state = {}
+        for now, expected in [(0,'1'),(180,'1'),(200,None),(360,'2'),(550,None)]:
+            result = vm_poll.decide(state, page, now)
+            state = json.loads(json.dumps(result['state']))
+            self.assertEqual(result.get('payload',{}).get('message_id'), expected)
+            self.assertNotIn('private', json.dumps(result))
+            self.assertEqual(state['cursor'], 0)
+            self.assertEqual(state['active']['message_id'], '1')
+        first['state']='presented'
+        advanced = vm_poll.decide(state, page, 560)
+        self.assertEqual(advanced['decision'], 'silent')
+        self.assertEqual(advanced['state']['cursor'], 1)
+        self.assertEqual(advanced['state']['active']['message_id'], '2')
+
     def test_transport_failure_never_replays_uncertain_reply(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp);ssh=root/'ssh';ssh.write_text('fixture');ssh.chmod(0o600)

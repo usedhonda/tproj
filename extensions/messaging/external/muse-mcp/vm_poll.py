@@ -13,6 +13,10 @@ ACTIVE = frozenset(('accepted', 'queued', 'adapter_received', 'dispatching', 'un
 STALL_AFTER = 180
 
 
+def _hint(row):
+    return {k: row[k] for k in ('message_id', 'thread_id', 'sender_address', 'in_reply_to') if k in row}
+
+
 def decide(state, result, now):
     state = dict(state)
     recovered = state.pop('error_notified', False)
@@ -24,15 +28,28 @@ def decide(state, result, now):
         if row is not None and row.get('state') in ACTIVE and row.get('expires_at', now + 1) > now:
             last_recovery = active.get('recovery_notified_at')
             if recovered and (last_recovery is None or now - last_recovery >= STALL_AFTER):
-                state['active'] = dict(active, recovery_notified_at=now, notified_at=now)
+                state['active'] = dict(active, recovery_notified_at=now, notified_at=now, last_hint_at=now)
             elif now - active['notified_at'] >= STALL_AFTER and not active.get('stalled_notified'):
-                state['active'] = dict(active, stalled_notified=True)
+                state['active'] = dict(active, stalled_notified=True, last_hint_at=now)
             else:
+                # Keep the cursor behind the oldest unfinished message. Give
+                # subsequent rows a bounded wake even when that ID never clears.
+                if (active.get('stalled_notified')
+                        and now - active.get('last_hint_at', active['notified_at']) >= STALL_AFTER):
+                    after = active.get('hint_sequence', active['sequence'])
+                    for later in rows:
+                        if (int(later['sequence']) > int(after) and later.get('state') in ACTIVE
+                                and later.get('expires_at', now + 1) > now):
+                            state['active'] = dict(active, hint_sequence=later['sequence'], last_hint_at=now)
+                            return dict(decision='wake', reason='tproj-message',
+                                        payload=_hint(later), state=state)
                 return dict(decision='silent', reason='awaiting-consumption', state=state)
             return dict(decision='wake', reason='tproj-consumer-stalled',
                         payload={'message_id': active['message_id'], 'action': 'inspect_existing_work_not_resend'}, state=state)
         cursor = max(cursor, int(active['sequence']))
         state.pop('active', None)
+        if 'hint_sequence' in active:
+            state['hint_sequence'] = active['hint_sequence']
     for row in rows:
         if int(row['sequence']) <= cursor:
             continue
@@ -40,8 +57,12 @@ def decide(state, result, now):
             cursor = int(row['sequence']); continue
         state['cursor'] = cursor
         state['active'] = {'message_id': row['message_id'], 'sequence': row['sequence'], 'notified_at': now}
-        return dict(decision='wake', reason='tproj-message', payload={k: row[k] for k in (
-            'message_id', 'thread_id', 'sender_address', 'in_reply_to') if k in row}, state=state)
+        hinted = state.pop('hint_sequence', 0)
+        if int(row['sequence']) <= int(hinted):
+            state['active']['hint_sequence'] = hinted
+            return dict(decision='silent', reason='awaiting-consumption', state=state)
+        return dict(decision='wake', reason='tproj-message', payload=_hint(row), state=state)
+    state.pop('hint_sequence', None)
     state['cursor'] = max(cursor, int(result.get('next_cursor', cursor)))
     return dict(decision='silent', reason='no-new-message', state=state)
 

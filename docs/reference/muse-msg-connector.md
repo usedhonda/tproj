@@ -51,7 +51,11 @@ timestamps, not mailbox content. The native state helper skips writes in a dry
 run. A restart retains active notification state instead of replaying a message.
 The active message is cleared only after authoritative state is terminal,
 expired or absent from its current page. After 180 seconds awaiting consumption,
-a single stalled-work wake asks for inspection, never a resend. A connection
+a single stalled-work wake asks for inspection, never a resend. If that
+oldest row remains active, each further 180-second interval can hint one
+later live ID on the same page. The hook retains the oldest cursor and a
+high-water sequence for these hints. Advancing to an already hinted row
+does not immediately wake it again. Rows beyond this page still wait. A connection
 outage similarly emits one diagnostic wake per outage, retaining active state.
 The first successful poll after an outage rechecks the held original. If it
 still awaits consumption, the hook uses the existing stalled-work wake to request
