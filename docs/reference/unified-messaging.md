@@ -1780,6 +1780,13 @@ else the most recently live owner-verified terminal conversation of that
 project, and resumes it by exact ID. The pane's resolved cwd also matches a
 registered project path that is a symlink to it. Only when there is none (a new project,
 or the Host is unavailable) does the project-scoped session picker open.
+About two minutes after a workspace start, `tproj` runs `tproj-msg-check
+--notify` in the background. It reads `tproj-msg targets --all --json` and
+reports every project pane with a recently seen session whose target is not
+`ready`, or is `ready` with a blocked presentation
+(`waiting_for_conversation_consumer`, `conversation_unverified`,
+`native_consumer_required`), as one macOS notification. It is read-only and
+repairs nothing; run it without `--notify` for the same list on the terminal.
 Launches never infer the conversation from the most recently used session,
 which can be a background or approval thread in the same directory.
 Reattaching to a live pane leaves its conversation open. Explicit native IDs

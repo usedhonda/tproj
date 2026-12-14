@@ -1,0 +1,64 @@
+#!/usr/bin/env python3
+"""List AI panes that are running but cannot be shown new MSG messages.
+
+Read-only. Uses `tproj-msg targets --all --json`, which covers every federated
+host. A pane counts as running when one of its sessions was seen recently.
+Exit status: 0 all deliverable, 1 problems found, 2 check unavailable.
+`--notify` also raises one macOS notification when problems are found.
+"""
+import json
+import subprocess
+import sys
+import time
+
+FRESH_SEC = 120
+# Routing is fine but the conversation cannot present yet.
+BLOCKED_PRESENTATION = {'waiting_for_conversation_consumer', 'conversation_unverified',
+                        'native_consumer_required'}
+
+
+def problems(directory, now):
+    found = []
+    for row in directory.get('participants', []):
+        if row.get('entity_type') != 'project_session':
+            continue
+        sessions = [s for s in row.get('sessions') or []
+                    if isinstance(s.get('last_seen'), (int, float)) and now - s['last_seen'] <= FRESH_SEC]
+        if not sessions:
+            continue  # Not running: nothing to deliver to, not a fault.
+        state, presentation = row.get('state'), row.get('presentation')
+        if state != 'ready':
+            found.append((row['address'], state))
+        elif presentation in BLOCKED_PRESENTATION:
+            found.append((row['address'], presentation))
+    return sorted(found)
+
+
+def main(argv):
+    notify = argv[1:] == ['--notify']
+    if argv[1:] not in ([], ['--notify']):
+        print('usage: tproj-msg-check [--notify]', file=sys.stderr)
+        return 2
+    try:
+        out = subprocess.run(['tproj-msg', 'targets', '--all', '--json'], capture_output=True,
+                             text=True, timeout=90, check=True).stdout
+        found = problems(json.loads(out), time.time())
+    except (OSError, ValueError, subprocess.SubprocessError, AttributeError, TypeError) as exc:
+        print(f'tproj-msg-check: unavailable ({type(exc).__name__})', file=sys.stderr)
+        return 2
+    if not found:
+        print('tproj-msg-check: every running AI pane can receive messages')
+        return 0
+    for address, reason in found:
+        print(f'{address}\t{reason}')
+    if notify:
+        names = ', '.join(address for address, _ in found)
+        text = f'{len(found)} running agent(s) cannot receive messages: {names}'
+        subprocess.run(['osascript', '-e', 'on run argv', '-e',
+                        'display notification (item 1 of argv) with title "tproj MSG"',
+                        '-e', 'end run', text], capture_output=True, timeout=10, check=False)
+    return 1
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv))
