@@ -54,6 +54,7 @@ for name in [role, muse, cache] {
         await grade("summary", task, summary)
         let pick = await ask("index", index + "\n\nWhich section number answers this? Reply with the number only. " + task.question)
         let chosen = Int(pick.filter(\.isNumber)).flatMap { sections[$0] } ?? ""
+        print("picked", pick.prefix(20), chosen.isEmpty ? "NO SECTION" : chosen.prefix { $0 != "\n" })
         await grade("index", task, chosen)
     }
 }
