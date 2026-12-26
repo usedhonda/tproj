@@ -200,6 +200,16 @@ class RecipientRecoveryTest(unittest.TestCase):
         self.h.db.execute("UPDATE endpoints SET last_heartbeat=99999 WHERE endpoint_id='other-pane'")
         self.assertEqual(resume('/project')['native_id'], OTHER)
 
+    def test_resume_counts_conversations_not_restarted_panes(self):
+        # Neither an explicit selection nor a foreground pointer exists here.
+        resume = lambda: self.call('recipient_resume', path='/project')['native_id']
+        self.register('again', 'b', 'p:cdx', '%3')
+        self.attest('again', OTHER)
+        self.assertEqual(resume(), OTHER)
+        self.register('different', 'b', 'p:cdx', '%4')
+        self.attest('different', NATIVE)
+        self.assertIsNone(resume())
+
     def test_selection_resolves_only_new_submit_and_does_not_rewrite_old_authority(self):
         original = tuple(self.h.db.execute("SELECT * FROM messages WHERE message_id='original'").fetchone())
         with self.assertRaisesRegex(HubError, 'ambiguous'): self.send('before-select')
