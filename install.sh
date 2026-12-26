@@ -225,15 +225,6 @@ fi
 
 # ========== Helper functions ==========
 
-# Dry-run aware command execution
-run_cmd() {
-  if $DRY_RUN; then
-    echo "[DRY-RUN] $*"
-  else
-    "$@"
-  fi
-}
-
 # Y/n confirmation (-y to auto-accept)
 confirm() {
   local prompt=$1

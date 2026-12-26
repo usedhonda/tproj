@@ -9,15 +9,6 @@ public func shellSingleQuote(_ value: String) -> String {
     "'" + value.replacingOccurrences(of: "'", with: "'\"'\"'") + "'"
 }
 
-// Escape a value for insertion inside a double-quoted shell string.
-public func shellDoubleQuote(_ value: String) -> String {
-    value
-        .replacingOccurrences(of: "\\", with: "\\\\")
-        .replacingOccurrences(of: "\"", with: "\\\"")
-        .replacingOccurrences(of: "$", with: "\\$")
-        .replacingOccurrences(of: "`", with: "\\`")
-}
-
 // YAML single-quoted scalar: wrap in '...' and double any embedded single quote.
 public func yamlQuote(_ value: String) -> String {
     let escaped = value.replacingOccurrences(of: "'", with: "''")

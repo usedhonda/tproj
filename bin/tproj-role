@@ -69,6 +69,16 @@ declared_by() {
   printf 'user'
 }
 
+forget_status_labels() {
+  # A declaration must reach the status line as soon as it did before labels were
+  # reused. The query helper may still answer from up to three seconds before the
+  # declaration, so record when it happened: nothing rendered that early is kept.
+  local cache="$HOME/.cache/tproj-role-query"
+  rm -f "$cache"/segment-* 2>/dev/null
+  [ -d "$cache" ] && date +%s >"$cache/declared-at" 2>/dev/null
+  return 0
+}
+
 workspace_projects() {
   # Local project paths from workspace.yaml, one per line. Remote projects are
   # skipped: they have no local .local directory to hold a mode.
@@ -131,14 +141,53 @@ if $segment; then
   # focused pane, so display-message without -t resolving the focused pane is, for
   # once, exactly the right behaviour: the segment describes the project you are
   # looking at.
-  seg_project=$(tmux display-message -p '#{@project}' 2>/dev/null)
-  seg_json=$("$(dirname "$0")/tproj-role-query" --router "$router" --project "${seg_project:-$PWD}" 2>/dev/null)
+  #
+  # tmux reruns this on every status redraw, which agents that animate their pane
+  # title trigger about once a second. Starting the query helper and the router each
+  # time cost a fifth of a CPU core, so a rendered label is reused for 15 seconds
+  # without starting an interpreter. One tmux call returns both clock and project.
+  # Only successful answers are kept: a failure still shows nothing and is retried.
+  seg_context=$(tmux display-message -p '%s #{@project}' 2>/dev/null)
+  seg_now=${seg_context%% *}
+  seg_project=${seg_context#* }
+  seg_project=${seg_project:-$PWD}
+  seg_cache=""
+  case "$seg_now" in
+    ''|*[!0-9]*) seg_project=$PWD ;;
+    *)
+      seg_key=${seg_project//\%/%25}
+      seg_cache="$HOME/.cache/tproj-role-query/segment-${seg_key//\//%2F}"
+      if { IFS= read -r seg_at && IFS= read -r seg_label; } 2>/dev/null <"$seg_cache"; then
+        case "$seg_at" in
+          ''|*[!0-9]*) ;;
+          *)
+            seg_age=$((seg_now - seg_at))
+            if [ "$seg_age" -ge 0 ] && [ "$seg_age" -lt 15 ]; then
+              printf '%s' "$seg_label"
+              exit 0
+            fi
+            ;;
+        esac
+      fi
+      ;;
+  esac
+  seg_json=$("$(dirname "$0")/tproj-role-query" --router "$router" --project "$seg_project" 2>/dev/null) || exit 0
   mode=$(printf '%s' "$seg_json" | sed -n 's/.*"mode"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')
   lead=$(printf '%s' "$seg_json" | sed -n 's/.*"lead"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')
+  seg_label=""
   if [ -n "$mode" ] && [ "$mode" != collab ]; then
     # The lead answers "which side is main right now", which is the question the
     # segment exists to answer, so it rides along whenever it is known.
-    printf ' role:%s%s' "$mode" "${lead:+·$lead}"
+    seg_label=" role:$mode${lead:+·$lead}"
+  fi
+  printf '%s' "$seg_label"
+  seg_declared=0
+  { IFS= read -r seg_declared; } 2>/dev/null <"$HOME/.cache/tproj-role-query/declared-at"
+  case "$seg_declared" in ''|*[!0-9]*) seg_declared=0 ;; esac
+  if [ -n "$seg_cache" ] && [ $((seg_now - seg_declared)) -gt 4 ]; then
+    # Best effort: a full disk or an over-long path only costs the reuse.
+    { printf '%s\n%s\n' "$seg_now" "$seg_label" >"$seg_cache.$$" \
+        && mv -f "$seg_cache.$$" "$seg_cache"; } 2>/dev/null
   fi
   exit 0
 fi
@@ -154,6 +203,7 @@ if $all; then
     [ -n "$path" ] || continue
     if "$router" mode $value --project "$path" ${main_side:+--main "$main_side"} --set-by "$setter" --source tproj-role >/dev/null 2>&1; then
       applied=$((applied + 1))
+      forget_status_labels
       printf 'role mode: %s [%s]\n' "${value:-$main_side}" "$path"
     else
       printf 'tproj-role: skipped %s\n' "$path" >&2
@@ -169,10 +219,12 @@ if [ -n "$value" ] || [ -n "$main_side" ]; then
   setter=$(declared_by)
   if $json; then
     "$router" mode $value ${project:+--project "$project"} ${main_side:+--main "$main_side"} --set-by "$setter" --source tproj-role >/dev/null \
+      && forget_status_labels \
       && "$router" mode --json ${project:+--project "$project"}
     exit $?
   fi
-  "$router" mode $value ${project:+--project "$project"} ${main_side:+--main "$main_side"} --set-by "$setter" --source tproj-role
+  "$router" mode $value ${project:+--project "$project"} ${main_side:+--main "$main_side"} --set-by "$setter" --source tproj-role \
+    && forget_status_labels
   exit $?
 fi
 

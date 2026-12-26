@@ -315,6 +315,14 @@ project volume; different symlink spellings have distinct keys, not guessed
 filesystem equivalence. Successful JSON is cached for three seconds; failures
 return nonzero and suppress further execution for thirty seconds. Last successful
 display data is retained separately, never promoted to fresh success on failure.
+The tmux segment additionally reuses its last successfully rendered label for up
+to fifteen seconds per project spelling, because tmux reruns it on every status
+redraw (agents animating a pane title trigger about one a second) and starting
+the helper each time is the cost. That reuse starts no interpreter and takes no
+lock. A failed query still renders nothing and is never stored; a mode written
+directly through the router can therefore take up to eighteen seconds to appear
+there, while a `tproj-role` declaration drops stored labels and appears as soon
+as the helper's own three-second answer expires.
 GUI failure keeps its prior display and marks it stale. Unstarted disabled
 projects are not polled; live columns remain eligible. GUI polling reserves each
 key before awaiting and uses normal three-second local/fifteen-second remote

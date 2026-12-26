@@ -376,14 +376,6 @@ hydrate_api_env_from_session() {
   fi
 }
 
-role_label() {
-  case "$1" in
-    cc) printf 'CC' ;;
-    cdx) printf 'CDX' ;;
-    *) printf '%s' "$1" ;;
-  esac
-}
-
 classify_tmux_role() {
   local role_value="$1"
   case "$role_value" in
@@ -513,30 +505,6 @@ persona_subject_jp() {
     "50代:女") printf '50代の女性' ;;
     *) printf '%s' "$(translate_gender "$gender_raw")" ;;
   esac
-}
-
-extract_value_after_colon() {
-  local line="$1"
-  trim "${line#*:}"
-}
-
-extract_hint() {
-  local value="$1"
-  if [[ "$value" == *'('*')' ]]; then
-    local hint="${value#*\(}"
-    printf '%s' "${hint%\)}"
-  else
-    printf ''
-  fi
-}
-
-extract_label_value() {
-  local value="$1"
-  if [[ "$value" == *'('*')' ]]; then
-    printf '%s' "$(trim "${value% (*}")"
-  else
-    printf '%s' "$(trim "$value")"
-  fi
 }
 
 reset_persona_globals() {
@@ -1342,35 +1310,6 @@ prompt_negative_extra_text_jp() {
   printf ' %s' "$PROMPT_NEGATIVE_EXTRA_JP"
 }
 
-effective_gaze_jp() {
-  case "$PERSONA_TONE" in
-    "丁寧") printf '相手をまっすぐ受け止める穏やかな視線' ;;
-    "ぶっきらぼう") printf '正面を外さない鋭い視線' ;;
-    "詩的") printf '少し遠くを見るような余韻のある視線' ;;
-    "論理的") printf '焦点の定まった分析的な視線' ;;
-    "感情的") printf '熱がそのまま目に出るまっすぐな視線' ;;
-    "皮肉屋") printf '相手を値踏みするような余裕のある視線' ;;
-    *) printf '性格が分かる視線' ;;
-  esac
-}
-
-spatial_structure_prompt_jp() {
-  printf 'foreground は手元の小道具と指先、midground は人物の顔と上半身、background は時代感のある静かな環境。depth は人物主役の浅めの奥行き。'
-}
-
-lighting_prompt_jp() {
-  case "$PERSONA_ERA" in
-    "昭和レトロ") printf '柔らかな白熱灯と窓光の混ざる、少し懐かしい室内光' ;;
-    "大航海時代") printf '海からの反射光と暖かな実用灯が混ざる光' ;;
-    "江戸") printf '行灯や障子越しの柔らかな光' ;;
-    "サイバーパンク") printf '雨上がりの都市光と控えめな発光面の混ざる光' ;;
-    "近未来") printf 'クリーンで拡散した発光面が作る静かな光' ;;
-    "終末世界") printf '乾いた外光と補助灯が作る荒れた光' ;;
-    "魔法世界") printf '柔らかな魔法灯と石壁反射の混ざる光' ;;
-    *) printf 'やわらかな自然光と補助光が混ざる映画的な光' ;;
-  esac
-}
-
 gender_presentation_prompt_jp() {
   case "$PERSONA_GENDER_RAW" in
     "女")
@@ -1430,154 +1369,6 @@ $(persona_action_prompt_jp)。
 
 重要: 文字、数字、記号、タイトル、ロゴ、透かし、署名、字幕、UI、ラベル、看板、背表紙を一切入れない。説明図のような人工的な印や模様を描かない。顔や胴体を壊す不自然な人工物を入れない。$(upright_portrait_prompt_jp)。
 EOF
-}
-
-build_pro_prompt_json() {
-  local role="$1"
-  local style_mode="$2"
-  local subject_jp=""
-  local medium="illustration"
-  local aesthetic=""
-  local style_palette=""
-  local identity_name=""
-
-  subject_jp="$(persona_subject_jp "$PERSONA_GENDER_RAW" "$PERSONA_AGE_RAW")"
-  identity_name="$(printf '%s %s portrait' "$(role_label "$role")" "$PERSONA_ERA")"
-
-  if [[ "$style_mode" == "$STYLE_MODE_NAMED" ]]; then
-    aesthetic="${STYLE_REF_EN} inspired hand-painted theatrical anime portrait"
-    style_palette="muted cinematic palette, elegant and character-first"
-  else
-    aesthetic="hand-painted theatrical anime portrait with warm background art"
-    style_palette="muted cinematic palette, elegant and illustration-first"
-  fi
-
-  jq -n \
-    --arg target_model "$PRO_MODEL_NAME" \
-    --arg identity_name "$identity_name" \
-    --arg demographics "${subject_jp} / ${PERSONA_MBTI} / ${PERSONA_GENDER_RAW} / ${PERSONA_AGE_RAW}" \
-    --arg persistent_gender "性別が自然に読める顔立ちと輪郭" \
-    --arg persistent_era "${PERSONA_ERA} の時代感" \
-    --arg persistent_chara "${PERSONA_TONE} / ${PERSONA_MASTER_REL} / ${PERSONA_CHARA}" \
-    --arg pose "$(pose_prompt_jp)" \
-    --arg expression "$(expression_prompt_jp)" \
-    --arg gaze "$(effective_gaze_jp)" \
-    --arg outfit "$(persona_era_costume_prompt_jp)。$(persona_master_costume_prompt_jp)。$(persona_chara_costume_prompt_jp)。$(persona_prof_costume_prompt_jp)" \
-    --arg details "文字や記章のない仕立て。$(visual_age_prompt_jp)" \
-    --arg accessories "$(prop_prompt_jp)" \
-    --arg location "$(persona_scene_prompt_jp)" \
-    --arg mood "${PERSONA_TONE_HINT}。${PERSONA_MASTER_HINT}。${PERSONA_CHARA_HINT}" \
-    --arg weather_effects "$PERSONA_ERA_HINT" \
-    --arg foreground "指先、小道具、肩の動きが見える前景" \
-    --arg midground "人物の顔と上半身を主役にした半身肖像" \
-    --arg background "人物を支える静かな時代背景" \
-    --arg depth "$(spatial_structure_prompt_jp)" \
-    --arg lighting_setup "$(lighting_prompt_jp)" \
-    --arg key_position "frontal portrait lighting" \
-    --arg key_color "soft natural mixed light" \
-    --arg shadows "soft but present, natural and even across the face" \
-    --arg aesthetic "$aesthetic" \
-    --arg color_palette "$style_palette" \
-    --arg mood_style "elegant, non-otaku, character portrait with supportive background" \
-    --arg physics_engine "cloth, skin, metal, and glass should respond naturally to soft cinematic light" \
-    --arg spatial_blocking "$(spatial_structure_prompt_jp)" \
-    --arg negative_text "No readable text, no numbers, no signage, no labels, no logos, no watermarks, no subtitles, no captions." \
-    --arg negative_center "No diagram-like marks, no artificial symbols, and nothing that visually breaks the face or torso." \
-    --arg must_include_1 "Balanced portrait composition with the face and shoulders as the visual focus" \
-    --arg must_include_2 "Half-body portrait with expressive face, shoulders, and hands" \
-    --arg must_include_3 "Gender, era, and personality readable without text" \
-    '{
-      "_meta": {
-        "schema_version": "v3.0",
-        "target_model": $target_model,
-        "intent": "illustration",
-        "strict_mode": true
-      },
-      "subject": {
-        "type": "person",
-        "count": 1,
-        "identity": {
-          "name": $identity_name,
-          "demographics": $demographics,
-          "persistent_features": [
-            $persistent_gender,
-            $persistent_era,
-            $persistent_chara
-          ]
-        },
-        "current_state": {
-          "pose": $pose,
-          "expression": $expression,
-          "gaze": $gaze
-        },
-        "attire": {
-          "outfit": $outfit,
-          "colors": [$color_palette],
-          "details": $details,
-          "accessories": [$accessories]
-        }
-      },
-      "environment": {
-        "location": $location,
-        "time": "portrait-oriented terminal wallpaper, 9:16",
-        "spatial_structure": {
-          "foreground": $foreground,
-          "midground": $midground,
-          "background": $background,
-          "depth": $depth
-        },
-        "atmosphere": {
-          "mood": $mood,
-          "weather_effects": $weather_effects
-        }
-      },
-      "photography": {
-        "composition": {
-          "framing": "close_up",
-          "angle": "eye_level",
-          "rule": "balanced"
-        },
-        "visual_quality": {
-          "resolution": "1080p",
-          "texture": "soft painterly detail, expressive face, readable hands",
-          "artifacts": ["subtle film grain"]
-        }
-      },
-      "lighting": {
-        "setup": $lighting_setup,
-        "sources": [
-          {
-            "type": "key_light",
-            "position": $key_position,
-            "color": $key_color,
-            "intensity": "medium",
-            "effect": "shape the face naturally and evenly"
-          }
-        ],
-        "shadows": $shadows
-      },
-      "style": {
-        "medium": "illustration",
-        "aesthetic": $aesthetic,
-        "color_palette": $color_palette,
-        "mood": $mood_style
-      },
-      "logic_chain": {
-        "physics_engine": $physics_engine,
-        "spatial_blocking": $spatial_blocking
-      },
-      "constraints": {
-        "negative": [
-          $negative_text,
-          $negative_center
-        ],
-        "must_include": [
-          $must_include_1,
-          $must_include_2,
-          $must_include_3
-        ]
-      }
-    }'
 }
 
 build_pro_named_prompt() {
@@ -2237,28 +2028,12 @@ write_generation_status() {
   mv "${status_path}.tmp" "$status_path"
 }
 
-generation_status_is_permanent_auth() {
-  local project="$1"
-  local role="$2"
-  local status_path="$(generation_status_path "$project" "$role")"
-  [[ -s "$status_path" ]] || return 1
-  jq -e '.retry_class == "permanent_auth"' "$status_path" >/dev/null 2>&1
-}
-
 generation_status_is_permanent_failure() {
   local project="$1"
   local role="$2"
   local status_path="$(generation_status_path "$project" "$role")"
   [[ -s "$status_path" ]] || return 1
   jq -e '.retry_class == "permanent_auth" or .retry_class == "model_unavailable"' "$status_path" >/dev/null 2>&1
-}
-
-generation_error_is_quota_429() {
-  jq -e '
-    (.code == 429) or
-    (.status == "RESOURCE_EXHAUSTED") or
-    (.message | type == "string" and test("RESOURCE_EXHAUSTED|Resource has been exhausted"))
-  ' >/dev/null 2>&1 <<<"${LAST_GENERATION_ERROR_JSON:-null}"
 }
 
 generation_error_is_flash_recoverable() {

@@ -136,6 +136,12 @@ if [[ -x "$ROLE" ]]; then
   else
     fail "exec:tproj-role --status-segment without the router" "output: $(printf '%s' "$out" | tr '\n' '|')"
   fi
+  # tmux runs the segment on every redraw: its label reuse has its own contract test.
+  if out=$(run_bounded 60 python3 "$REPO_ROOT/tests/test-role-status-segment.py" 2>&1); then
+    pass "exec:tproj-role --status-segment label reuse"
+  else
+    fail "exec:tproj-role --status-segment label reuse" "$(printf '%s' "$out" | tail -4 | tr '\n' '|')"
+  fi
   # The main side is what decides which pane the GUI treats as the one you talk to,
   # and it was only reachable from the GUI: an agent asked to hand it over could
   # declare a mode and leave `main` exactly where it was, which looks like nothing

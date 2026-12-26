@@ -69,6 +69,42 @@ class VMTests(unittest.TestCase):
         self.assertEqual(advanced['state']['cursor'], 1)
         self.assertEqual(advanced['state']['active']['message_id'], '2')
 
+    def test_later_rows_expire_and_hand_over_after_restart(self):
+        # Row 1 stalls, 2 is presented, 3 expires exactly at the second hint.
+        rows = [dict(message_id=str(i), sequence=i, state='accepted') for i in range(1, 6)]
+        rows[1]['state'] = 'presented'
+        rows[2]['expires_at'] = 360
+        state = {}
+        for now, expected, cursor, active in [
+                (0, '1', 0, '1'), (180, '1', 0, '1'), (360, '4', 0, '1'), (539, None, 0, '1'),
+                (540, '5', 0, '1'), (541, None, 3, '4'), (542, None, 4, '5')]:
+            with self.subTest(now=now):
+                if now == 541: rows[0]['state'] = 'presented'
+                if now == 542: rows[3]['state'] = 'presented'
+                result = vm_poll.decide(state, dict(pending=rows, next_cursor=5), now)
+                state = json.loads(json.dumps(result['state']))
+                self.assertEqual((result.get('payload', {}).get('message_id'), state['cursor'],
+                                  state['active']['message_id']), (expected, cursor, active))
+
+    def test_exact_expiry_cursor_and_recovery_boundaries(self):
+        row = lambda i, **kw: dict(dict(message_id=str(i), sequence=i, state='accepted'), **kw)
+        held = dict(message_id='1', sequence=1, notified_at=0)
+        cases = [
+            ('held row expiring now releases the next', dict(cursor=0, active=held),
+             [row(1, expires_at=100), row(2)], 100, '2'),
+            ('new row expiring now is skipped', {}, [row(1, expires_at=100), row(2)], 100, '2'),
+            ('finished new row is skipped', {}, [row(1, state='presented'), row(2)], 100, '2'),
+            ('row at the cursor is never repeated', dict(cursor=1), [row(1), row(2)], 100, '2'),
+            ('second recovery waits', dict(cursor=0, error_notified=True, active=dict(
+                held, notified_at=179, stalled_notified=True, recovery_notified_at=0)), [row(1)], 179, None),
+            ('second recovery is due', dict(cursor=0, error_notified=True, active=dict(
+                held, notified_at=179, stalled_notified=True, recovery_notified_at=0)), [row(1)], 180, '1'),
+        ]
+        for label, state, rows, now, expected in cases:
+            with self.subTest(label):
+                result = vm_poll.decide(state, dict(pending=rows, next_cursor=2), now)
+                self.assertEqual(result.get('payload', {}).get('message_id'), expected)
+
     def test_transport_failure_never_replays_uncertain_reply(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp);ssh=root/'ssh';ssh.write_text('fixture');ssh.chmod(0o600)

@@ -93,14 +93,6 @@ def cc_records():
     return result
 
 
-def iso_epoch(value):
-    from datetime import datetime
-    try:
-        return datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp()
-    except (AttributeError, ValueError):
-        return None
-
-
 def status(entries, settings):
     live = panes()
     records = cc_records()

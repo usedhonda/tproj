@@ -85,7 +85,7 @@ with tempfile.TemporaryDirectory(prefix='tproj-mobile-') as temporary:
         # its normal resume/update defaults. Only the mobile request skips them.
         for name in sessions.values():tmux('kill-session','-t','='+name)
         command('ensure-all');time.sleep(.2)
-        args=(root/'args').read_text();assert 'claude:--continue' in args and 'codex:resume --last' in args,args
+        args=(root/'args').read_text();assert 'claude:--continue' in args and 'codex:resume\n' in args and '--last' not in args,args
         assert (root/'updates').exists()
         print('PASS: canonical fresh/no-update, operation reconciliation, no tag identity claim, cross-entry dedup, path lock, dead state, normal restore policy')
     finally:

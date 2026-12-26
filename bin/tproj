@@ -1300,22 +1300,6 @@ load_workspace_json() {
   }
 }
 
-# Read a string value from cached JSON. Returns default if null/missing.
-ws_string() {
-  local query="$1" default_value="$2"
-  local val
-  val="$(echo "$WORKSPACE_JSON" | jq -r "$query // empty" 2>/dev/null)" || true
-  printf '%s' "${val:-$default_value}"
-}
-
-# Read a bool value from cached JSON. Returns default if null/missing.
-ws_bool() {
-  local query="$1" default_value="$2"
-  local val
-  val="$(echo "$WORKSPACE_JSON" | jq -r "if $query == null then empty else $query end" 2>/dev/null)" || true
-  printf '%s' "${val:-$default_value}"
-}
-
 # Read a string array from cached JSON into a named array variable.
 ws_string_array() {
   local query="$1" target_name="$2"
