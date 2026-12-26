@@ -143,7 +143,7 @@ fi
 python3 -c 'import socket,sys,time; s=socket.socket(socket.AF_UNIX); s.bind(sys.argv[1]); s.listen(1); time.sleep(5)' \
   "$reverse_home/.config/tproj/cross-mac/reply.sock" &
 reverse_pid=$!
-for _ in 1 2 3 4 5 6 7 8 9 10; do
+for _ in {1..100}; do
   [[ -S "$reverse_home/.config/tproj/cross-mac/reply.sock" ]] && break
   sleep 0.1
 done
@@ -176,7 +176,7 @@ export CAPTURE_BODY="$tmp/body" CAPTURE_ARGS="$tmp/args"
 HOME="$tmp/relay-home" python3 "$tmp/tproj-remote-relay" serve --socket "$tmp/local.sock" >"$tmp/server.out" 2>"$tmp/server.err" &
 server_pid=$!
 trap 'kill "$server_pid" 2>/dev/null || true; wait "$server_pid" 2>/dev/null || true; rm -rf "$tmp" "$reverse_home"' EXIT
-for _ in 1 2 3 4 5 6 7 8 9 10; do
+for _ in {1..100}; do
   [[ -S "$tmp/local.sock" ]] && break
   sleep 0.1
 done
@@ -209,7 +209,7 @@ rm -f "$tmp/local.sock" "$tmp/local.sock.pid"
 cp "$msg" "$tmp/tproj-msg"
 python3 "$tmp/tproj-remote-relay" serve --socket "$tmp/local.sock" >"$tmp/server.out" 2>"$tmp/server.err" &
 server_pid=$!
-for _ in 1 2 3 4 5 6 7 8 9 10; do
+for _ in {1..100}; do
   [[ -S "$tmp/local.sock" ]] && break
   sleep 0.1
 done
