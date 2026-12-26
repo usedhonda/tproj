@@ -118,16 +118,6 @@ public func roleModeSetArguments(mode: RoleMode, main: String, projectPath: Stri
     ]
 }
 
-// Display form of a lead side, capitalized to match the row's CC / Cdx action
-// buttons. Anything unrecognized (including the empty "unknown" lead) is blank.
-public func roleModeLeadDisplay(_ lead: String) -> String {
-    switch lead {
-    case "cc": return "CC"
-    case "cdx": return "Cdx"
-    default: return ""
-    }
-}
-
 // Keep the always-visible badge compact: the tinted CC/Cdx action buttons
 // already identify the selected conversation main.
 public func roleModeBadgeLabel(mode: RoleMode, main: String) -> String {

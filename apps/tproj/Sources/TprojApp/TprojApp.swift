@@ -2372,37 +2372,6 @@ final class AppViewModel: ObservableObject {
         if unmatched { statusText = "Unified directory has no registered project for one or more workspace entries" }
     }
 
-    func syncUIAndRefreshAll() async {
-        isBusy = true
-        defer { isBusy = false }
-
-        guard let launch = runtimeLaunchCommand(commandName: "tproj", arguments: ["--sync-ui"])
-                ?? fallbackLaunchCommand(commandName: "tproj", arguments: ["--sync-ui"]) else {
-            statusText = "UI sync unavailable"
-            return
-        }
-
-        let result = await runCommandAsync(launch.launchPath, launch.arguments)
-
-        await loadWorkspaceProjects()
-        await loadLiveColumnsAsync()
-        normalizeSelection()
-        await loadRoleModes()
-
-        if result.exitCode != 0 {
-            let reason = trimmedError(result)
-            statusText = reason.isEmpty ? "UI sync failed" : "UI sync failed: \(reason)"
-            return
-        }
-
-        let detail = trimmedError(result)
-        if !detail.isEmpty {
-            statusText = detail
-        } else {
-            statusText = "UI synced: \(DateFormatter.localizedString(from: Date(), dateStyle: .none, timeStyle: .medium))"
-        }
-    }
-
     // Light poll so an external `tproj-role` change (or a manual edit of
     // role-mode.json) surfaces in the badge within a few seconds, independent of
     // the workspace watcher / memory poll.
@@ -2727,25 +2696,6 @@ final class AppViewModel: ObservableObject {
         return fallbackLaunchCommand(commandName: "tproj-drop-column", arguments: [])
     }
 
-    func addWorkspaceRow() {
-        workspaceProjects.append(
-            WorkspaceProject(path: "", type: "local", host: "", alias: "", enabled: true)
-        )
-    }
-
-    func deleteWorkspaceRow(_ projectID: UUID) {
-        workspaceProjects.removeAll { $0.id == projectID }
-        normalizeSelection()
-    }
-
-    func addColumn() async {
-        guard !selectedAlias.isEmpty else {
-            statusText = "No project selected"
-            return
-        }
-        await addColumnByAlias(selectedAlias)
-    }
-
     /// Available memory in MB (free + inactive + purgeable).
     /// macOS keeps "free" artificially low due to aggressive caching, so we include reclaimable pages.
     private nonisolated static func availableMemoryMB() -> Int {
@@ -2823,29 +2773,6 @@ final class AppViewModel: ObservableObject {
             return
         }
         isMIDILearning = midiActivator.toggleLearn()
-    }
-
-    func toggleYazi(for column: LiveColumn) async {
-        guard let pane = column.primaryCodexPaneID ?? column.primaryClaudePaneID else {
-            statusText = "No pane found for column \(column.column)"
-            return
-        }
-
-        isBusy = true
-        defer { isBusy = false }
-
-        guard let launch = runtimeLaunchCommand(commandName: "tproj-toggle-yazi", arguments: [TmuxTargets.session, pane])
-                ?? fallbackLaunchCommand(commandName: "tproj-toggle-yazi", arguments: [TmuxTargets.session, pane]) else {
-            statusText = "Bundled runtime unavailable"
-            return
-        }
-        let result = await runCommandAsync(launch.launchPath, launch.arguments)
-        if result.exitCode == 0 {
-            statusText = "Toggled Yazi for #\(column.column)"
-        } else {
-            statusText = "Yazi toggle failed: \(trimmedError(result))"
-        }
-        await loadLiveColumnsAsync()
     }
 
     func toggleAIPane(role: String, for column: LiveColumn) async {
@@ -3301,19 +3228,6 @@ final class AppViewModel: ObservableObject {
         return nil
     }
 
-    func saveWorkspace() async {
-        isBusy = true
-        defer { isBusy = false }
-
-        if let message = persistWorkspaceProjects(workspaceProjects, createIfMissing: true) {
-            statusText = message
-        } else {
-            statusText = "Saved workspace.yaml"
-            await loadWorkspaceProjects()
-            normalizeSelection()
-        }
-    }
-
     private func remoteKey(_ project: WorkspaceProject) -> String {
         "\(project.host)|\(project.path)"
     }
@@ -3341,16 +3255,8 @@ final class AppViewModel: ObservableObject {
         effectiveTopologyMode = mode == "multi" ? "multi" : "standalone"
     }
 
-    func remoteState(_ project: WorkspaceProject) -> String {
-        remoteProjectStates[remoteKey(project)] ?? "Unknown"
-    }
-
     func remoteCacheState(_ project: WorkspaceProject) -> String {
         remoteCacheStates[remoteKey(project)] ?? "Cache: unknown"
-    }
-
-    func remoteCacheHours(_ project: WorkspaceProject) -> Int? {
-        remoteCCCacheHours[remoteKey(project)]
     }
 
     func refreshRemoteCache(host: String, force: Bool = false) async {
@@ -3512,29 +3418,6 @@ final class AppViewModel: ObservableObject {
         }
     }
 
-    func stopRemoteProject(_ project: WorkspaceProject) async {
-        guard effectiveTopologyMode != "standalone", project.type == "remote" else { return }
-        let client = remoteClientCommandPath ?? ""
-        let cc = await runCommandAsync(client, ["stop", project.host, project.path, "cc"])
-        let cdx = await runCommandAsync(client, ["stop", project.host, project.path, "cdx"])
-        await refreshRemoteState(project)
-        statusText = cc.exitCode == 0 && cdx.exitCode == 0 ? "Stopped remote CC/Cdx" :
-            "Remote stop incomplete: \(trimmedError(cc.exitCode == 0 ? cdx : cc))"
-    }
-
-    func unregisterRemoteProject(_ project: WorkspaceProject) async {
-        guard effectiveTopologyMode != "standalone", project.type == "remote",
-              !liveColumns.contains(where: { $0.projectPath == project.path && $0.hostLabel != "local" }) else {
-            statusText = "Close the remote display column first"
-            return
-        }
-        let client = remoteClientCommandPath ?? ""
-        let result = await runCommandAsync(client, ["unregister", project.host, project.path])
-        guard result.exitCode == 0 else { statusText = trimmedError(result); return }
-        await syncRemoteCatalog(host: project.host)
-        statusText = "Unregistered remote project; running panes were left untouched"
-    }
-
     func refreshRemoteState(_ project: WorkspaceProject) async {
         guard effectiveTopologyMode != "standalone" else { return }
         guard project.type == "remote" else { return }
@@ -3555,26 +3438,6 @@ final class AppViewModel: ObservableObject {
             let running = [cc, cdx].filter { $0.stdout.hasPrefix("running|") }.count
             remoteProjectStates[remoteKey(project)] = running == 2 ? "Running" : (running == 1 ? "Partial" : "Stopped")
         }
-    }
-
-    func startRemoteProject(_ project: WorkspaceProject) async {
-        guard effectiveTopologyMode != "standalone", project.type == "remote" else { return }
-        let client = remoteClientCommandPath ?? ""
-        guard fileManager.isExecutableFile(atPath: client) else {
-            statusText = "Remote client not installed"
-            return
-        }
-        let registered = await runCommandAsync(client, ["register", project.host, project.path, "--alias", remoteBaseAlias(project)])
-        guard registered.exitCode == 0 else {
-            statusText = "Remote setup failed: \(trimmedError(registered))"
-            return
-        }
-        let cc = await runCommandAsync(client, ["ensure", project.host, project.path, "cc"])
-        let cdx = await runCommandAsync(client, ["ensure", project.host, project.path, "cdx"])
-        await refreshRemoteState(project)
-        statusText = cc.exitCode == 0 && cdx.exitCode == 0
-            ? "Remote CC/Cdx ready: \(project.effectiveAlias)"
-            : "Remote start incomplete: \(trimmedError(cc.exitCode == 0 ? cdx : cc))"
     }
 
     func workspaceLocationSnapshot() -> WorkspaceProjectLocationSnapshot {
@@ -4505,12 +4368,6 @@ final class AppViewModel: ObservableObject {
         return roleModeStatuses[roleModeKey(path, host: host)]?.mode ?? .collab
     }
 
-    // Which side leads a project ("cc" / "cdx" / "" when unknown).
-    func roleModeLead(forProjectPath path: String, host: String? = nil) -> String {
-        guard !path.isEmpty else { return "" }
-        return roleModeStatuses[roleModeKey(path, host: host)]?.lead ?? ""
-    }
-
     // User-selected conversation side. When unset, preserve the previous UI
     // behaviour by following the router's derived role lead.
     func roleModeMain(forProjectPath path: String, host: String? = nil) -> String {
@@ -4521,10 +4378,6 @@ final class AppViewModel: ObservableObject {
             main: status?.main ?? "",
             lead: status?.lead ?? ""
         )
-    }
-
-    func weeklyPaceBalance() -> WeeklyPaceBalance? {
-        CodexBarPace.balance(snapshots: weeklyPaceSnapshots, now: Date())
     }
 
     private static func cachedFableSnapshot(defaults: UserDefaults = .standard, now: Date = Date()) -> WeeklyPaceSnapshot? {
@@ -4731,12 +4584,6 @@ final class AppViewModel: ObservableObject {
             roleModeStatuses[key] = status
         }
         await syncPaneBackgrounds()
-    }
-
-    private func loadLiveColumns() {
-        let format = "#{@column}|#{@role}|#{@project}|#{@remote_host}|#{@remote_path}|#{pane_width}|#{pane_left}|#{pane_id}"
-        let result = runCommand("/usr/bin/env", ["tmux", "list-panes", "-t", TmuxTargets.devWindow, "-F", format])
-        applyLiveColumnsResult(result)
     }
 
     private func loadLiveColumnsAsync() async {
@@ -6697,33 +6544,6 @@ struct ContentView: View {
         return text
     }
 
-    private func projectPrimaryName(_ project: WorkspaceProject) -> String {
-        let alias = project.alias.trimmingCharacters(in: .whitespacesAndNewlines)
-        let projectName = project.projectName
-        if !alias.isEmpty && alias != projectName {
-            return alias
-        }
-        return projectName
-    }
-
-    private func projectDetail(_ project: WorkspaceProject) -> String? {
-        let alias = project.alias.trimmingCharacters(in: .whitespacesAndNewlines)
-        let projectName = project.projectName
-        if project.type == "remote" {
-            let host = project.host.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !host.isEmpty {
-                if !alias.isEmpty && alias != projectName {
-                    return "\(projectName) · @\(host)"
-                }
-                return "@\(host)"
-            }
-        }
-        if !alias.isEmpty && alias != projectName {
-            return projectName
-        }
-        return nil
-    }
-
     private func columnPrimaryName(_ column: LiveColumn) -> String {
         if let exact = vm.workspaceProjects.first(where: { $0.path == column.projectPath }) {
             let alias = exact.alias.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -6744,13 +6564,6 @@ struct ContentView: View {
             return "@remote"
         }
         return "@\(host)"
-    }
-
-    private func liveHostLabel(_ column: LiveColumn) -> String {
-        if let host = columnMeta(column) {
-            return host
-        }
-        return "lcl"
     }
 
     // Per-project role-mode menu. Mode and conversation main are separate
