@@ -27,7 +27,7 @@ if mode=='child':
  p=subprocess.Popen(['/bin/sleep','20']);(r/'child-pid').write_text(str(p.pid))
 if mode=='fail':raise SystemExit(75)
 if mode=='invalid':print('{}');raise SystemExit(0)
-print(json.dumps({'mode':'solo','main':'cc'}))
+print(json.dumps({'mode':mode if mode in ('collab','assist') else 'solo','main':'cc'}))
 ''')
         self.router.chmod(0o755)
         self.mode('normal')
@@ -85,6 +85,15 @@ print(json.dumps({'mode':'solo','main':'cc'}))
         path.write_text(json.dumps(value))
         self.mode('invalid')
         self.assertEqual(self.run_query().returncode, 75)
+
+    def test_declared_modes_are_not_rejected(self):
+        for mode in ('collab', 'assist'):
+            with self.subTest(mode=mode):
+                self.mode(mode)
+                result = self.run_query()
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(json.loads(result.stdout)['mode'], mode)
+                self.expire()
 
     def test_empty_response_is_not_success(self):
         self.mode('invalid')
